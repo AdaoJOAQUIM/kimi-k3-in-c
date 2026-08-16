@@ -72,7 +72,7 @@ TOK_FILES  ?= $(HOME)/k3model
 
 # ---------------------------------------------------------------------------- targets --
 .PHONY: all test test-all bench portable debug asan ubsan format clean install help \
-        tok cfg ops cache st oracle weights-test
+        tok cfg ops cache st oracle weights-test hub
 
 all: $(CLI_BIN)
 
@@ -145,6 +145,13 @@ $(BIN)/test_expert: tests/unit/test_expert.c $(BUILD)/src/io/k3_load.o \
 
 $(BIN)/test_real_layer: tests/unit/test_real_layer.c $(ENGINE_OBJ) $(HEADERS) | $(BIN)
 	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c %.o,$^) -o $@ $(LDFLAGS)
+
+## hub: read a real expert straight off the Hugging Face Hub (NEEDS NETWORK)
+# Deliberately NOT part of `make test`, which must stay offline and checkpoint-free.
+# --verify refetches the bytes behind tests/fixtures/mxfp4.json, the same fixture
+# test_ops gates k3_mxfp4_dequant on, and requires them to be identical.
+hub:
+	$(PYTHON) tools/hub_source.py --verify --fixture $(FIXTURES)/mxfp4.json
 
 ## tok: tokenizer parity against the reference implementation
 tok: $(BIN)/test_tok

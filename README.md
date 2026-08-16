@@ -157,12 +157,72 @@ The gate is storage: **the checkpoint is 1.56 TB.** Everything else is ordinary.
 | **OS** | Linux, x86-64 | uses `O_DIRECT`, `posix_memalign`, `getrusage` |
 | **CPU** | AVX2 + FMA | AVX-512 unnecessary. `make portable` targets generic AVX2 |
 | **RAM** | 8 GB and up | every preset works; more memory is faster, never different |
-| **Storage** | ~1.7 TB free | 1.56 TB checkpoint + 109 GB packed trunk, ideally on fast local disk |
+| **Storage** | ~1.7 TB free | 1.56 TB checkpoint + 109 GB packed trunk, ideally on fast local disk — but see [reading experts off the Hub](#reading-experts-straight-off-the-hub) |
 | **Toolchain** | GCC ≥ 9 or Clang ≥ 10 | GNU make, or CMake |
 | **Python** | 3.9+ | for the download, pack and analysis tools; not for `make test` |
 
 The tokenizer and config reader are portable C99 and build anywhere. Without a checkpoint
 you can still do everything in [Quick start](#quick-start).
+
+### Reading experts straight off the Hub
+
+1.45 TB of the 1.56 TB checkpoint is routed experts, and none of it has to be on a disk
+you own. Every expert is **17,547,264 bytes of six contiguous tensors**, so one HTTP
+range read fetches one expert whole. The Hub serves ranges. The only thing missing was
+the geometry — which shard, which byte offset — and that lives in the safetensors
+headers, which are themselves range-readable without pulling a single weight.
+
+```console
+$ python3 tools/hub_source.py --expert 2 0 --stats
+L2/e0: shard 3, 17547264 bytes in ONE range read
+  locate 2.09s (header), fetch 2.21s
+  w1 (3072, 3584) finite=True  absmax=0.1250  rms=0.02465
+  w2 (3584, 3072) finite=True  absmax=0.1250  rms=0.02403
+  w3 (3072, 3584) finite=True  absmax=0.1250  rms=0.02463
+```
+
+The proof that this is the *same* expert the engine is gated on, not merely a plausible
+one — `make hub` refetches the bytes behind `tests/fixtures/mxfp4.json`, which is what
+`test_ops` checks `k3_mxfp4_dequant` against:
+
+```console
+$ make hub
+fixture : language_model.model.layers.1.block_sparse_moe.experts.0.w1
+located : shard 2, offset 1268562960, 17547264 bytes, contiguous=True
+packed  : IDENTICAL (114688 bytes)
+scales  : IDENTICAL (7168 bytes)
+floats  : EXACT (229376 values, zero tolerance)
+nibble  : swapped-order control differs, as it must
+
+VERDICT: HUB PATH REPRODUCES THE GATED FIXTURE EXACTLY
+```
+
+Two measurements make this viable, and neither was assumed:
+
+- **The rate limit is not on the critical path.** `ratelimit-policy` in the Hub's own
+  response headers gives 3,000 resolver requests per 300 s. It applies to
+  `huggingface.co/.../resolve/...`, *not* to the CDN that redirects to. A resolved CDN
+  URL carries `Expires` exactly 3,600 s out and serves repeated range requests — 60 of
+  60 succeeded on a single URL. So the resolver is hit **96 times an hour**, once per
+  shard, not once per expert.
+- **The fetch count had to come down first.** Token-major MoE issues 1,472 expert
+  fetches per token, which over a network is hopeless. The
+  [inverted sweep](#14-reduction-five-invert-the-sweep-and-the-cache-stops-mattering)
+  cuts that to the distinct experts a chunk touches — 147 per token on the recorded
+  trace. That 10x is what puts remote streaming in the same order of magnitude as a
+  local disk.
+
+`--index` emits the manifest a C-side `K3ExpertSrc` needs. The per-expert geometry is
+identical across the whole checkpoint, so it stores that once and keeps only
+`(shard, offset)` per expert: under a megabyte, against 60 MB for the full safetensors
+index.
+
+**What this is not, yet.** This is the reference implementation and the proof, in
+Python. Wiring it into the engine means a `K3ExpertSrc` whose `get()` issues range reads
+instead of `pread`, which needs an HTTP client the C build does not currently have —
+worth doing behind a compile-time guard so `make` stays dependency-free. And the *trunk*
+still has to come from somewhere: 113.49 GB of always-active weights, read every token,
+which only amortises across a batch.
 
 ## Quick start
 

@@ -20,6 +20,19 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   prefill win; matching it in decode needs batched sequences.
 - `tools/sim_cache.py` gained an inverted-dataflow section, so the table above is
   reproducible from the committed trace with no checkpoint.
+- **`tools/hub_source.py`**, reading K3's experts straight off the Hugging Face Hub over
+  HTTP range reads — no local checkpoint. One expert is 17,547,264 bytes of six
+  contiguous tensors, so one range read fetches one whole, and the geometry comes from
+  the safetensors headers, which are themselves range-readable without pulling a weight.
+  `make hub` refetches the bytes behind `tests/fixtures/mxfp4.json` and requires them to
+  be identical to what `test_ops` gates `k3_mxfp4_dequant` on: packed bytes identical,
+  scales identical, floats exact at zero tolerance, swapped-nibble control differing as
+  it must. This restores `tools/fetch_mxfp4.py`, which `verify_expert.py` documents but
+  which was never in the tree.
+  Two things make it viable, both measured rather than assumed: a resolved CDN URL lasts
+  3,600 s and serves repeated ranges, so the published 3,000-per-300 s resolver limit
+  costs 96 requests an hour rather than one per expert; and the inverted sweep had to
+  land first, since 1,472 fetches per token is hopeless over a network and 147 is not.
 
 - **Absorbed MLA with a latent KV cache**, behind `--mla-latent`. `kv_b` folds into the
   query and into the output once per token rather than expanding into the cache once per
