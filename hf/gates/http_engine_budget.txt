@@ -1,0 +1,72 @@
+==========================================================================
+SOURCE 1 — traces du repo (docs/data/expert-cache-capacity.txt)
+==========================================================================
+  requetes d'expert par token                  1472
+  sans aucun cache                            25.83 Go/token
+  cache 8 Go, hit LRU reel                 36.24 %
+  -> experts lus par token                    16.47 Go
+  -> requetes d'expert manquees/token           939
+  reference publiee, disque local             32.69 s/token
+
+==========================================================================
+SOURCE 2 — le tronc, et pourquoi il ne peut pas etre mis en cache
+==========================================================================
+  tronc empaquete                             109.0 Go
+  disque Space ephemere                        50.0 Go  -> depassement x2.18
+  RAM Space                                    16.0 Go  -> depassement x6.81
+  Le moteur streame deja le tronc depuis le disque a chaque token.
+  Sur le Hub, ce disque devient le reseau : 109 Go par token, sans
+  possibilite de cache local, le tronc depassant le disque de 2,2x.
+
+==========================================================================
+BUDGET PAR TOKEN EN HTTP
+==========================================================================
+  octets par token   tronc  109.00 + experts  16.47 =  125.47 Go
+  requetes par token experts   939 + tronc  93 =    1032
+  rate limit lu en direct                3000 req/300s = 10.0 req/s
+    -> plancher                               103.2 s/token
+  latence agregee a 0.82 s/req, 8 en //        105.7 s/token
+
+  >>> plancher dominant : latence, 8 en //
+  >>> 106 s/token = 1.8 min/token
+  >>> soit x3 le chiffre publie sur disque local (32.7 s/token)
+
+  Aucun debit reseau n'a ete fourni : le plancher ci-dessus ne compte
+  que les requetes, pas les octets. Le debit soutenu depuis l'interieur
+  d'un Space n'est pas documente par HF et n'est pas mesurable d'ici ;
+  c'est la mesure F2 a faire si un Space compute devient disponible.
+  Pour situer : tenir le plancher de requetes exigerait
+  1187 Mo/s soutenus, contre 1234 Mo/s mesures sur le disque local du repo.
+
+==========================================================================
+MAIS D'ABORD (F0)
+==========================================================================
+  Un compte HF gratuit ne peut pas creer de Space compute : Gradio et
+  Docker exigent un plan payant. Le seul acces gratuit est ZeroGPU,
+  en Gradio uniquement, 5 minutes de GPU par jour, sans etat persistant
+  entre les appels. Un binaire C qui streame 109 Go par token n'y a pas
+  sa place, quel que soit le budget calcule ci-dessus.
+
+##### avec un debit reseau optimiste de 100 Mo/s #####
+
+BUDGET PAR TOKEN EN HTTP
+==========================================================================
+  octets par token   tronc  109.00 + experts  16.47 =  125.47 Go
+  requetes par token experts   939 + tronc  93 =    1032
+  rate limit lu en direct                3000 req/300s = 10.0 req/s
+    -> plancher                               103.2 s/token
+  latence agregee a 0.82 s/req, 8 en //        105.7 s/token
+  transfert a 100 Mo/s                        1254.7 s/token
+
+  >>> plancher dominant : bande passante 100 Mo/s
+  >>> 1255 s/token = 20.9 min/token
+  >>> soit x38 le chiffre publie sur disque local (32.7 s/token)
+
+==========================================================================
+MAIS D'ABORD (F0)
+==========================================================================
+  Un compte HF gratuit ne peut pas creer de Space compute : Gradio et
+  Docker exigent un plan payant. Le seul acces gratuit est ZeroGPU,
+  en Gradio uniquement, 5 minutes de GPU par jour, sans etat persistant
+  entre les appels. Un binaire C qui streame 109 Go par token n'y a pas
+  sa place, quel que soit le budget calcule ci-dessus.

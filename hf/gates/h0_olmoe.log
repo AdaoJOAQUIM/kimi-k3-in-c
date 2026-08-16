@@ -1,0 +1,29 @@
+[H0] index de allenai/OLMoE-1B-7B-0924 ...
+
+couche         proj    E   commun   R90   R95   R99   r_eff  R90_alea    gain
+-----------------------------------------------------------------------------
+     0    down_proj   64    1.6%    57    60    63    62.9        57   0.14x
+     0    gate_proj   64    2.6%    56    60    63    62.9        57   0.14x
+     0      up_proj   64    1.6%    56    60    63    62.8        56   0.14x
+     7    down_proj   64    1.6%    57    60    63    62.9        57   0.14x
+     7    gate_proj   64    2.0%    56    60    63    62.6        56   0.14x
+     7      up_proj   64    1.6%    57    60    63    62.9        57   0.14x
+    15    down_proj   64    1.6%    56    60    63    62.6        56   0.14x
+    15    gate_proj   64    1.8%    56    60    63    62.7        56   0.14x
+    15      up_proj   64    1.6%    56    60    63    62.9        56   0.14x
+
+[H0] ecrit dans h0_olmoe.json
+[H0] gain implique : mediane 0.14x  min 0.14x  max 0.14x
+[H0] structure vs controle aleatoire : 0/9 (couche, projection) sous la moitie du controle
+
+LECTURE
+  R90 >= R90_alea         -> pas de structure. H0 REFUTE, retirer du blueprint.
+  gain < 1.5x             -> vrai mais negligeable, ne pas implementer.
+  gain > 3x avec R90 bien
+  sous le controle        -> reel. Revoir a la hausse le budget de tous les etages,
+                             et verifier si le rang faible degrade Gamma_util
+                             (les sorties d'experts se rapprochent).
+
+  La part 'commun' seule ne suffit pas : une part elevee avec R90 grand
+  signifie un biais partage sans base partagee — aucun gain en FLOPs.
+

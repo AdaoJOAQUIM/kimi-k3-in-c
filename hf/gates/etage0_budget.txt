@@ -1,0 +1,58 @@
+========================================================================
+MESURE  (source: en-tetes safetensors de moonshotai/Kimi-K3)
+========================================================================
+  checkpoint total                     1560.9 Go
+  experts routes (MXFP4/U8)            1446.5 Go  (92.67 %)
+  tronc non-expert (bf16)               114.4 Go  (7.33 %)
+  couches MoE                              92
+  experts (toutes couches)              82432
+  octets par expert                     17.55 Mo  (contigus)
+  tenseurs du tronc                      2628
+
+========================================================================
+CONTRAINTE 1 — RESIDENCE DU TRONC
+========================================================================
+  L'Etage 0 suppose le tronc dense mis en cache sur le disque local
+  apres le premier fetch, puis relu sans transfert reseau.
+
+  tronc mesure                          114.4 Go
+  disque Space (ephemere)                50.0 Go   -> depassement x2.29
+  RAM Space                              16.0 Go   -> depassement x7.15
+
+  VERDICT: le tronc ne tient NI en RAM NI sur le disque ephemere.
+           Il doit donc etre re-streame a chaque balayage, ce qui
+           contredit la propriete centrale de l'Etage 0.
+
+========================================================================
+CONTRAINTE 2 — REQUETES PAR BALAYAGE ET RATE LIMIT PUBLIE
+========================================================================
+  requetes Range par balayage            85060
+   (cas le plus favorable: 1 requete par expert, les 6 tenseurs
+    d'un expert etant contigus dans le shard)
+  rate limit lu en direct          3000 req / 300 s = 10.0 req/s
+  plancher impose par le quota           2.36 h par balayage
+  latence agregee (8 en //)                2.42 h par balayage
+   (a 0.82 s/requete mesure sequentiellement)
+  => plancher de duree                   2.42 h par balayage
+  debit reseau requis pour tenir ce plancher: 179 Mo/s soutenus
+
+========================================================================
+CONTRAINTE 3 — TOKENS PRODUITS
+========================================================================
+  octets lus par balayage              1560.9 Go
+  tokens produits par balayage             32  (B, 1 token/sequence)
+  debit implique                         13.2 tokens/h  = 317 tokens/jour
+  delai pour 10 M tokens                86.4 ans
+
+  Rappel: B n'est de toute facon pas atteignable, la contrainte 1
+  interdisant de charger le tronc. Ce chiffre est un MAJORANT genereux.
+
+========================================================================
+COMPARAISON — MEME SORTIE VIA HF INFERENCE PROVIDERS
+========================================================================
+  K3 est servi en live par 5 providers via router.huggingface.co.
+  Tarif releve sur /v1/models : 3 $/M tokens entree, 15 $/M sortie.
+  10 M tokens de sortie = 150 $  (0 ligne d'infrastructure)
+  Credits mensuels inclus en compte gratuit: 0,10 $ = ~6 670 tokens/mois,
+  soit deja 21 jours de l'Etage 0 hypothetique ci-dessus.
+
