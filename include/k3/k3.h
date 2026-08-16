@@ -408,9 +408,20 @@ static inline size_t k3_kv_floats_per_pos(const K3Cfg *c)
                             : (size_t)c->n_heads * (size_t)(c->qk_nope + c->v_head);
 }
 
-/* idx and wt must each hold topk entries. */
+/* Tokens per inverted expert sweep. The repo's own trace saturates the distinct-expert
+ * count well before this, so a larger chunk buys little and costs scratch linear in it. */
+#define K3_MOE_CHUNK 64
+
+/* idx and wt must each hold topk entries. They are used only on the single-token path;
+ * with T > 1 this dispatches to k3_moe_batched, which routes the whole chunk into
+ * scratch before touching a single weight. */
 void   k3_moe(float *out, const float *x, const K3MoeW *w, const K3Cfg *c,
               int T, int *idx, float *wt, float *scratch);
+/* The inverted sweep: one fetch per DISTINCT expert per chunk instead of one per
+ * (token, slot). Same FLOPs, same maths, Belady-optimal fetch order. See the definition
+ * for the measured amortisation curve. */
+void   k3_moe_batched(float *out, const float *x, const K3MoeW *w, const K3Cfg *c,
+                      int T, float *scratch);
 
 /* Kimi Delta Attention, one full layer, one sequence, no cache.
  * Verified against modeling_kimi_linear.py:543-663 and fla/ops/kda/naive.py.

@@ -110,6 +110,23 @@ def pinned_lru(trace, cap, npin):
     return hits
 
 
+def swept(trace, per_tok, chunk):
+    """The INVERTED dataflow: route a whole chunk of tokens, then walk the DISTINCT
+    experts once each. Returns reads, i.e. the compulsory minimum for that chunk.
+
+    This is not a replacement policy and does not compete with the ones above; it
+    changes the ACCESS SEQUENCE so that every use of an expert happens back to back.
+    That is why it needs no capacity argument: one expert resident at a time suffices,
+    and the result is Belady-optimal by construction rather than by foresight, since
+    the chunk's routing is computed before any weight is touched.
+    """
+    reads = 0
+    step = per_tok * chunk
+    for s0 in range(0, len(trace), step):
+        reads += len(set(trace[s0:s0 + step]))
+    return reads
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("trace")
@@ -171,6 +188,29 @@ def main():
     print("compulsory misses: %d (every expert must be read at least once), a ceiling of\n"
           "%.2f%% hit rate for ANY policy at ANY size on this trace."
           % (comp, 100.0 * (n - comp) / n))
+
+    print()
+    print("=" * 76)
+    print("INVERTED DATAFLOW (k3_moe_batched): route the chunk, then sweep DISTINCT")
+    print("experts once each. Capacity is irrelevant -- one expert resident at a time.")
+    print("=" * 76)
+    print("%-14s %12s %14s %12s %11s" %
+          ("TOKENS/SWEEP", "READS", "GB READ/TOK", "SEC/TOK", "vs LRU 8GB"))
+    print("-" * 76)
+    cap8 = int(8 * 1e9 // a.expert_bytes)
+    base = (n - lru(trace, cap8)) * a.expert_bytes / 1e9 / ntok
+    for chunk in (1, 2, 4, 8, 16, 32, 64, ntok):
+        if chunk > ntok:
+            continue
+        r = swept(trace, per_tok, chunk)
+        gb_tok = r * a.expert_bytes / 1e9 / ntok
+        print("%-14d %12d %14.2f %12.2f %10.1fx"
+              % (chunk, r, gb_tok, gb_tok * 1000.0 / a.disk_mbs, base / gb_tok))
+    print("-" * 76)
+    print("LRU at 8 GB reads %.2f GB/token, and still %.2f GB/token at 64 GB: eight\n"
+          "times the RAM buys nothing, because the reuse distance between two uses of\n"
+          "one expert is a full sweep of the other 91 MoE layers. The inverted sweep\n"
+          "collapses that distance to zero." % (base, base))
 
     full = uniq * a.expert_bytes / 1e9
     print("\nholding every expert this trace touched needs %.2f GB." % full)

@@ -2641,6 +2641,69 @@ two do not agree.
 
 # Part III: Validation
 
+## 14. Reduction five: invert the sweep, and the cache stops mattering
+
+Sections 12 and 13 size an LRU cache for the experts. Read the capacity table again and
+something is wrong with the question:
+
+```
+CACHE        SLOTS       LRU    BELADY   PIN+LRU  GB READ/TOK
+8 GB           455    36.24%    39.42%    37.82%        16.47
+16 GB          911    36.24%    42.61%    39.42%        16.47
+32 GB         1823    36.24%    48.99%    42.57%        16.47
+64 GB         3647    36.24%    61.74%    48.66%        16.47
+```
+
+Eight times the RAM. The same hit rate, to two decimal places, and the same bytes read.
+That is not a cache that needs tuning, it is a cache that cannot work, and no replacement
+policy fixes it: Belady, which sees the future, only reaches 61.74% at 64 GB.
+
+The reason is the access order, not the capacity. `k3_moe` was token-major, so between
+two uses of one expert the engine sweeps the other 91 MoE layers — about 1,472
+intervening requests. Any cache smaller than that evicts everything in between, so
+every touch is a miss no matter how much RAM you hand it.
+
+**Invert the loop and the reuse distance goes to zero.** Route every token in hand first,
+sort the `(expert, token)` pairs by expert, then walk the *distinct* experts once each
+and apply every one to all the tokens that routed it. Every use of an expert now happens
+back to back. The fetch count drops to the compulsory minimum, and it does so while
+holding **one expert at a time**:
+
+```
+TOKENS/SWEEP          READS    GB READ/TOK      SEC/TOK  vs LRU 8GB
+1                     64431          16.63        13.47        1.0x
+8                     59423          15.33        12.43        1.1x
+16                    37253           9.61         7.79        1.7x
+32                    21260           5.49         4.45        3.0x
+64                    12971           3.35         2.71        4.9x
+68                    10010           2.58         2.09        6.4x
+```
+
+Reproduce it on the recorded trace, no checkpoint needed:
+
+```bash
+python3 tools/sim_cache.py tests/fixtures/expert_trace.bin
+```
+
+2.58 GB/token is what the LRU cache reaches at **192 GB of RAM**. The inverted sweep
+reaches it in 17.55 MB — one resident expert. It is Belady-optimal by construction rather
+than by foresight, because the whole chunk's routing is computed before any weight is
+touched, so the access sequence really is known in advance.
+
+The arithmetic is untouched. An expert applied to five tokens still runs five times;
+only the fetch order changes, and with it the order each token's latent aggregate
+accumulates. GATE 1 and GATE 2 gate this path on tokens.
+
+**What this does and does not ship.** `k3_moe` dispatches to the inverted sweep whenever
+`T > 1`, chunked at `K3_MOE_CHUNK` (64). Today that means **prefill**, where the whole
+prompt is in hand at once — a 64-token prompt fetches about 106 distinct experts per
+layer instead of 1,024. Single-sequence decode still calls with `T == 1` and takes the
+token-major path unchanged, because one token has nothing to amortise. Getting the same
+factor in decode needs *B* sequences in flight so that `T == B` at every step, which is
+the batching work this and `--mla-latent` between them unblock: the MLA KV cache was
+9.94 GB per sequence at 4,096 context and is now 459 MB, and the KDA recurrent state is
+the next ceiling.
+
 ## The gate ladder
 
 ![Four levels of proof, and only the last two touch the released checkpoint](docs/images/gate_ladder.png)

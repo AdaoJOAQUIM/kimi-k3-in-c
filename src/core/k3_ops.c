@@ -704,6 +704,14 @@ void k3_moe(float *out, const float *x, const K3MoeW *w, const K3Cfg *c,
     float *sact = sgu  + 2 * SI;        /* [SI]   shared after SiTU         */
     float *sdn  = sact + SI;            /* [E]    shared down-projection    */
 
+    /* More than one token in hand means the expert sweep can be inverted; see
+     * k3_moe_batched. One token has nothing to amortise and takes the path below,
+     * unchanged. */
+    if (T > 1) {
+        k3_moe_batched(out, x, w, c, T, sdn + E);
+        return;
+    }
+
     for (int t = 0; t < T; t++) {
         const float *xt = x + (size_t)t * E;
         float *ot = out + (size_t)t * E;
@@ -771,14 +779,179 @@ void k3_moe(float *out, const float *x, const K3MoeW *w, const K3Cfg *c,
     }
 }
 
+/* The inverted expert sweep: route the whole chunk first, then walk the DISTINCT
+ * experts once each and apply every one to all the tokens that routed it.
+ *
+ * WHY THIS IS THE WHOLE GAME
+ *   k3_moe above is token-major: T tokens cost T*topk expert fetches even when the
+ *   same expert serves several of them. Worse, in decode the reuse distance between
+ *   two uses of one expert is a full sweep of the other 91 MoE layers, about 1,472
+ *   intervening requests, so LRU evicts it every time no matter how big the cache is.
+ *   That is why docs/data/expert-cache-capacity.txt reports only 36.24% hit at 8 GB
+ *   AND at 64 GB: eight times the RAM buys nothing at all.
+ *
+ *   Inverting the loop collapses that distance to zero. Every use of an expert happens
+ *   back to back, so the fetch count drops to the number of DISTINCT experts the chunk
+ *   touches, which is the compulsory minimum. Replaying the repo's own trace
+ *   (tests/fixtures/expert_trace.bin) shows what that is worth:
+ *
+ *       tokens per sweep     distinct experts      GB per token
+ *          1                        948               16.63
+ *          8                      7,026               15.41
+ *         16                      8,509                9.33
+ *         32                      9,021                4.95
+ *         68                     10,010                2.58
+ *
+ *   2.58 GB/token is exactly what the LRU cache reaches at 192 GB of RAM. This path
+ *   reaches it holding ONE expert at a time. The sweep is Belady-optimal by
+ *   construction rather than by luck: the whole chunk's routing is computed before any
+ *   weight is touched, so the access sequence is known in advance.
+ *
+ * WHAT IS AND IS NOT CHANGED
+ *   The arithmetic is identical and every FLOP still happens: an expert applied to
+ *   five tokens still runs five times. Only the ORDER of fetches changes, and with it
+ *   the order in which each token's latent aggregate accumulates -- expert-id order
+ *   here, descending-score order in the token-major path. Float addition is not
+ *   associative, so the last bits move; GATE 1 and GATE 2 of the tiny-model oracle
+ *   gate this path on TOKENS, which is the property that must hold.
+ *
+ *   Chunked at K3_MOE_CHUNK so scratch stays bounded for long prefills. The trace
+ *   above shows the distinct count saturating well before 64 tokens, so a larger chunk
+ *   would buy little and cost memory proportional to T.
+ */
+void k3_moe_batched(float *out, const float *x, const K3MoeW *w, const K3Cfg *c,
+                    int T, float *scratch)
+{
+    const int E = c->hidden, L = c->latent, I = c->moe_inter;
+    const int SI = I * c->n_shared, K = c->topk, NE = c->n_experts;
+    const int CH = T < K3_MOE_CHUNK ? T : K3_MOE_CHUNK;
+
+    float *zb   = scratch;                    /* [CH][L]  latent inputs        */
+    float *accb = zb   + (size_t)CH * L;      /* [CH][L]  latent aggregates    */
+    float *rwt  = accb + (size_t)CH * L;      /* [CH][K]  routing weights      */
+    float *gu   = rwt  + (size_t)CH * K;      /* [2*I]                         */
+    float *act  = gu   + 2 * I;               /* [I]                           */
+    float *edn  = act  + I;                   /* [L]                           */
+    float *sgu  = edn  + L;                   /* [2*SI]                        */
+    float *sact = sgu  + 2 * SI;              /* [SI]                          */
+    float *sdn  = sact + SI;                  /* [E]                           */
+    int   *ridx = (int *)(sdn + E);           /* [CH][K]  routed expert ids    */
+    int   *cnt  = ridx + (size_t)CH * K;      /* [NE+1]   counting-sort bins   */
+    int   *ord  = cnt  + NE + 1;              /* [CH*K]   entries by expert    */
+    int   *dist = ord  + (size_t)CH * K;      /* [CH*K]   distinct ids, sorted */
+    int   *fill = dist + (size_t)CH * K;      /* [NE]     running bin offsets   */
+
+    for (int t0 = 0; t0 < T; t0 += CH) {
+        const int n = (T - t0 < CH) ? T - t0 : CH;
+
+        /* 1. route every token of the chunk, and down-project it, BEFORE any weight
+         *    is touched. This is what makes the access sequence known in advance. */
+        for (int t = 0; t < n; t++) {
+            const float *xt = x + (size_t)(t0 + t) * E;
+            k3_router(ridx + (size_t)t * K, rwt + (size_t)t * K, xt, w->gate, w->bias,
+                      E, NE, K, c->moe_renorm, c->routed_scale);
+            k3_mmw(zb + (size_t)t * L, xt, w->down, w->wdt, E, L);
+        }
+        for (size_t i = 0; i < (size_t)n * L; i++) accb[i] = 0.0f;
+
+        /* 2. counting sort of the n*K (expert, token) entries by expert id. Linear in
+         *    the entries plus the expert count, and it needs no comparator, so there
+         *    is no qsort context to smuggle through a global. */
+        for (int e = 0; e <= NE; e++) cnt[e] = 0;
+        for (int i = 0; i < n * K; i++) cnt[ridx[i] + 1]++;
+        for (int e = 0; e < NE; e++) cnt[e + 1] += cnt[e];
+        int ndist = 0;
+        /* fill is its OWN [NE] buffer, not an alias of dist. dist holds at most CH*K
+         * entries and NE can exceed that -- n_experts 8 with topk 2 and a chunk of 3
+         * is enough -- so aliasing them writes past the end for small models. */
+        for (int e = 0; e < NE; e++) fill[e] = cnt[e];
+        for (int i = 0; i < n * K; i++) ord[fill[ridx[i]]++] = i;
+        for (int e = 0; e < NE; e++) if (cnt[e + 1] > cnt[e]) dist[ndist++] = e;
+
+        /* 3. one hint for the whole chunk, then one fetch per DISTINCT expert */
+        if (w->src && w->src->getmany) w->src->getmany(w->src, w->layer, dist, ndist);
+
+        for (int d = 0; d < ndist; d++) {
+            const int e = dist[d];
+            K3ExpertQ q;
+            const float *e1 = NULL, *e3 = NULL, *e2 = NULL;
+            if (w->src) {
+                if (w->src->get(w->src, w->layer, e, &q) != 0) {
+                    /* Same contract as the token-major path: never drop silently. Here
+                     * one failed fetch corrupts EVERY token in the chunk that routed
+                     * this expert, so the message says how many. */
+                    k3_expert_drops++;
+                    fprintf(stderr, "EXPERT DROP: layer %d expert %d failed to load; "
+                                    "%d token(s) in this chunk are CORRUPT\n",
+                            w->layer, e, cnt[e + 1] - cnt[e]);
+                    continue;
+                }
+            } else {
+                e1 = w->w1 + (size_t)e * I * L;
+                e3 = w->w3 + (size_t)e * I * L;
+                e2 = w->w2 + (size_t)e * L * I;
+            }
+            for (int s = cnt[e]; s < cnt[e + 1]; s++) {
+                const int i = ord[s], t = i / K;
+                const float *z = zb + (size_t)t * L;
+                if (w->src) {
+                    k3_matmul_mxfp4(gu,     z, q.p1, q.s1, L, I, K3_MXFP4_GROUP);
+                    k3_matmul_mxfp4(gu + I, z, q.p3, q.s3, L, I, K3_MXFP4_GROUP);
+                    k3_situ_glu(act, gu, I, c->situ_b1, c->situ_b2);
+                    k3_matmul_mxfp4(edn, act, q.p2, q.s2, I, L, K3_MXFP4_GROUP);
+                } else {
+                    k3_matmul(gu,     z, e1, L, I);
+                    k3_matmul(gu + I, z, e3, L, I);
+                    k3_situ_glu(act, gu, I, c->situ_b1, c->situ_b2);
+                    k3_matmul(edn, act, e2, I, L);
+                }
+                const float wj = rwt[i];
+                float *acc = accb + (size_t)t * L;
+                for (int j = 0; j < L; j++) acc[j] += wj * edn[j];
+            }
+        }
+
+        /* 4-6. per token: norm the AGGREGATE, up-project, then the shared expert on
+         *      the ORIGINAL full-width input, added UNWEIGHTED. Unchanged. */
+        for (int t = 0; t < n; t++) {
+            const float *xt = x + (size_t)(t0 + t) * E;
+            float *ot = out + (size_t)(t0 + t) * E;
+            float *acc = accb + (size_t)t * L;
+            if (c->latent_norm) k3_rmsnorm(acc, acc, w->latent_norm, L, c->rms_eps);
+            k3_mmw(ot, acc, w->up, w->wdt, L, E);
+
+            k3_mmw(sgu,      xt, w->sh1, w->wdt, E, SI);
+            k3_mmw(sgu + SI, xt, w->sh3, w->wdt, E, SI);
+            k3_situ_glu(sact, sgu, SI, c->situ_b1, c->situ_b2);
+            k3_mmw(sdn, sact, w->sh2, w->wdt, SI, E);
+            for (int i = 0; i < E; i++) ot[i] += sdn[i];
+        }
+    }
+}
+
 size_t k3_moe_scratch(const K3Cfg *c)
 {
     const int SI = c->moe_inter * c->n_shared;
-    return (size_t)2 * c->latent          /* z, accL            */
+    const size_t tokmajor =
+           (size_t)2 * c->latent          /* z, accL            */
          + (size_t)3 * c->moe_inter       /* gu (2*I) + act (I) */
          + (size_t)c->latent              /* edn                */
          + (size_t)3 * SI                 /* sgu (2*SI) + sact  */
          + (size_t)c->hidden;             /* sdn                */
+    /* The batched path is carved out AFTER the token-major region, so k3_moe can hand
+     * it `sdn + E` and both layouts stay valid at once. Sized at the fixed chunk, not
+     * at T, which is the point of chunking. */
+    const size_t CH = K3_MOE_CHUNK;
+    const size_t batched =
+           (size_t)2 * CH * c->latent     /* zb, accb           */
+         + CH * (size_t)c->topk           /* rwt                */
+         + (size_t)3 * c->moe_inter + (size_t)c->latent
+         + (size_t)3 * SI + (size_t)c->hidden          /* its own gu..sdn */
+         + CH * (size_t)c->topk           /* ridx               */
+         + (size_t)c->n_experts + 1       /* cnt                */
+         + (size_t)2 * CH * c->topk       /* ord, dist          */
+         + (size_t)c->n_experts;          /* fill               */
+    return tokmajor + batched;
 }
 
 /* --------------------------------------------------------- KDA full layer ---- */

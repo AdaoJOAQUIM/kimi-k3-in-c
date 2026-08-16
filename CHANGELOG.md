@@ -7,6 +7,20 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Inverted expert sweep** (`k3_moe_batched`), used whenever `k3_moe` is called with
+  more than one token. The MoE loop was token-major, so the reuse distance between two
+  uses of one expert was a full sweep of the other 91 MoE layers and LRU evicted it
+  every time: `expert-cache-capacity.txt` shows an identical 36.24% hit rate and
+  identical 16.47 GB/token at 8, 16, 32 **and** 64 GB of cache. Routing the whole chunk
+  first and then walking the distinct experts once each collapses that distance to zero.
+  Replaying the recorded trace: **2.58 GB/token at 68 tokens per sweep, which is what
+  LRU needs 192 GB of RAM to reach — while holding one 17.55 MB expert at a time.**
+  Belady-optimal by construction, since the chunk's routing is known before any weight
+  is touched. Same FLOPs, same maths, gated on tokens by GATE 1 and GATE 2. Ships as a
+  prefill win; matching it in decode needs batched sequences.
+- `tools/sim_cache.py` gained an inverted-dataflow section, so the table above is
+  reproducible from the committed trace with no checkpoint.
+
 - **Absorbed MLA with a latent KV cache**, behind `--mla-latent`. `kv_b` folds into the
   query and into the output once per token rather than expanding into the cache once per
   position, so the cache holds the 576-float compressed latent instead of 96 expanded
