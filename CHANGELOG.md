@@ -54,6 +54,28 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cache layout, and both must produce the same tokens. This is what backs the exactness
   claim above.
 
+- **bf16 KDA recurrent state**, behind `--kda-state-bf16`. The recurrent matrix is the
+  largest per-sequence term — 462 MB across the 69 KDA layers, fixed regardless of
+  context — and halving it to 248 MB is what raises the batch size that amortises the
+  113.49 GB trunk. Unlike `--mla-latent` this is **lossy**: it rounds a state that feeds
+  itself. So it is measured rather than asserted, at real width (96 heads, 128x128),
+  fp32 against bf16:
+
+  | token | state rel err | output rel err |
+  |---|---|---|
+  | 1 | 0.165% | 0.000% |
+  | 4 | 0.166% | 0.011% |
+  | 16 | 0.166% | 0.014% |
+  | 64 | 0.166% | 0.014% |
+
+  **The drift saturates rather than compounding**, at the level of a single bf16
+  rounding, because KDA's decay fades old error as fast as it fades old contributions.
+  `./bin/scale_test` reports this; it is reported, not gated, since what drift is
+  tolerable depends on the run. Rounding is to nearest even — a one-sided bias in a
+  state that feeds itself would accumulate instead of cancelling.
+- **GATE 5** in the oracle: the incremental decode now runs three times, adding the bf16
+  state, and all three must emit the same tokens.
+
 ### Fixed
 
 - The Makefile tracked no header dependencies, so editing `k3.h` left stale objects

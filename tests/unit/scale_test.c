@@ -204,6 +204,61 @@ int main(void)
     printf("  state non-zero   : %s\n",
            st[0] != 0.0f || st[1] != 0.0f ? "yes" : "no (suspicious)");
 
+    /* ---- bf16 recurrent state: how far does it drift, at REAL width? ----------
+     *
+     * GATE 5 of the tiny-model oracle says bf16 state emits the same tokens there, but
+     * that model has a fraction of the width and runs 20 tokens. This is the honest
+     * measurement: run the SAME recurrence at 96 heads x 128 x 128, fp32 against bf16,
+     * and report how the state and the output diverge as tokens accumulate.
+     *
+     * It is reported, not gated. Whether a given drift is acceptable depends on what
+     * the run is for, and inventing a threshold here would be inventing a claim. */
+    {
+        K3Cfg cb = c;
+        cb.kda_state_bf16 = 1;
+        const size_t f32n = k3_kda_state_floats(&c);
+        const size_t b16n = k3_kda_state_floats(&cb);
+        float *sa = (float *)calloc(f32n, sizeof *sa);
+        float *sb = (float *)calloc(b16n, sizeof *sb);
+        size_t scn = k3_kda_scratch(&cb, 1);
+        if (k3_kda_scratch(&c, 1) > scn) scn = k3_kda_scratch(&c, 1);
+        float *sca = (float *)malloc(scn * sizeof *sca);
+        float *scb = (float *)malloc(scn * sizeof *scb);
+        float *ya = (float *)malloc((size_t)c.hidden * sizeof *ya);
+        float *yb = (float *)malloc((size_t)c.hidden * sizeof *yb);
+        printf("\nbf16 KDA recurrent state, drift at real width\n");
+        printf("  state floats: fp32 %zu (%.1f MB), bf16 %zu (%.1f MB)\n",
+               f32n, (double)f32n * 4 / 1e6, b16n, (double)b16n * 4 / 1e6);
+        if (sa && sb && sca && scb && ya && yb) {
+            printf("  %6s %14s %14s\n", "token", "state rel err", "output rel err");
+            const size_t SN = (size_t)c.kda_heads * c.kda_head_dim * c.kda_head_dim;
+            for (int t = 1; t <= 64; t++) {
+                const float *xt = x + (size_t)((t - 1) % T) * c.hidden;
+                k3_kda_layer(ya, xt, &w, &c,  1, sa, sca);
+                k3_kda_layer(yb, xt, &w, &cb, 1, sb, scb);
+                if (t == 1 || t == 4 || t == 16 || t == 64) {
+                    double sn = 0, sd = 0, on = 0, od = 0;
+                    const uint16_t *S16 = (const uint16_t *)sb;
+                    for (size_t i = 0; i < SN; i++) {
+                        const double d = (double)sa[i] - (double)k3_bf16f(S16[i]);
+                        sn += d * d; sd += (double)sa[i] * (double)sa[i];
+                    }
+                    for (int i = 0; i < c.hidden; i++) {
+                        const double d = (double)ya[i] - (double)yb[i];
+                        on += d * d; od += (double)ya[i] * (double)ya[i];
+                    }
+                    printf("  %6d %13.3e%% %13.3e%%\n", t,
+                           sd > 0 ? 100.0 * sqrt(sn / sd) : 0.0,
+                           od > 0 ? 100.0 * sqrt(on / od) : 0.0);
+                }
+            }
+            printf("  relative L2, fp32 taken as the reference. Reported, not gated:\n"
+                   "  what drift is tolerable depends on the run, and a threshold\n"
+                   "  invented here would be an invented claim.\n");
+        }
+        free(sa); free(sb); free(sca); free(scb); free(ya); free(yb);
+    }
+
     /* Every condition this file checks feeds the exit status. A test that prints an
      * alarming banner and then exits 0 is worse than no test: CI stays green and the
      * banner scrolls past. */

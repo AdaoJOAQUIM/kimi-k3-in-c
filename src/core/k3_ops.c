@@ -974,7 +974,10 @@ size_t k3_kda_scratch(const K3Cfg *c, int T)
          + (size_t)T * c->kda_heads /* beta                          */
          + (size_t)T * P            /* recurrence output             */
          + 2 * P                    /* gate buffer and one work row  */
-         + (size_t)c->kda_head_dim; /* f_a output                    */
+         + (size_t)c->kda_head_dim  /* f_a output                    */
+         /* One expanded head of the recurrent matrix, for the bf16-state path. Counted
+          * only when that path can run, so the fp32 default allocates nothing extra. */
+         + (c->kda_state_bf16 ? (size_t)c->kda_head_dim * c->kda_head_dim : 0);
 }
 
 void k3_kda_layer(float *out, const float *x, const K3KdaW *w, const K3Cfg *c,
@@ -988,6 +991,7 @@ void k3_kda_layer(float *out, const float *x, const K3KdaW *w, const K3Cfg *c,
     float *al = z + (size_t)T * P;       float *bt = al + (size_t)T * P;
     float *o  = bt + (size_t)T * H;      float *gb = o + (size_t)T * P;
     float *wr = gb + P;                  float *fa = wr + P;
+    float *swork = fa + D;               /* [D*D] only used on the bf16-state path */
 
     /* 1. projections */
     for (int t = 0; t < T; t++) {
@@ -1001,8 +1005,13 @@ void k3_kda_layer(float *out, const float *x, const K3KdaW *w, const K3Cfg *c,
         k3_mmw(z + (size_t)t * P, fa, w->f_b, w->wdt, D, P);
     }
 
-    /* 2. ShortConv with fused SiLU, carrying state across calls */
-    float *cs = state ? state + (size_t)H * D * D : NULL;
+    /* 2. ShortConv with fused SiLU, carrying state across calls.
+     * The history sits AFTER the recurrent matrix, whose size depends on whether that
+     * matrix is bf16. Computing this offset by hand is how the two states end up
+     * overlapping, so it comes from the same helper the callers size with. */
+    const size_t smat_floats = c->kda_state_bf16
+        ? ((size_t)H * D * D + 1) / 2 : (size_t)H * D * D;
+    float *cs = state ? state + smat_floats : NULL;
     k3_shortconv(q, q, w->q_conv, cs ? cs : NULL, P, K, T);
     k3_shortconv(k, k, w->k_conv, cs ? cs + (size_t)P * hist : NULL, P, K, T);
     k3_shortconv(v, v, w->v_conv, cs ? cs + (size_t)2 * P * hist : NULL, P, K, T);
@@ -1021,9 +1030,35 @@ void k3_kda_layer(float *out, const float *x, const K3KdaW *w, const K3Cfg *c,
                      w->A_log, w->dt_bias, H, D, c->gate_lb);
     }
 
-    /* 6. recurrence, per head, with q pre-scaled by d_k^-0.5 */
+    /* 6. recurrence, per head, with q pre-scaled by d_k^-0.5.
+     *
+     * With kda_state_bf16 the matrix is stored halved and expanded into `swork` around
+     * each step, leaving k3_kda_step -- which the op fixtures gate -- untouched. This
+     * is NOT exact: it rounds a RECURRENT state, so error compounds across tokens
+     * rather than cancelling. scale_test measures the drift at real widths; the oracle
+     * gates it on tokens. Rounding is to nearest even, because a one-sided bias in a
+     * state that feeds itself accumulates instead of averaging out. */
     float *S = state;
-    float *Sown = NULL;
+    float *Sown = NULL;                 /* declared BEFORE the branch: the goto below
+                                         * must not jump past its initialisation, or
+                                         * the free() at the end reads a wild pointer */
+    if (c->kda_state_bf16 && state) {
+        uint16_t *S16 = (uint16_t *)state;
+        const float qs = 1.0f / sqrtf((float)D);
+        const size_t DD = (size_t)D * D;
+        for (int t = 0; t < T; t++)
+            for (int h = 0; h < H; h++) {
+                const size_t off = (size_t)t * P + (size_t)h * D;
+                uint16_t *Sh = S16 + (size_t)h * DD;
+                for (size_t i = 0; i < DD; i++) swork[i] = k3_bf16f(Sh[i]);
+                for (int i = 0; i < D; i++) wr[i] = q[off + i] * qs;
+                k3_kda_step(swork, o + off, wr, k + off, v + off,
+                            al + off, bt[(size_t)t * H + h], D, D);
+                for (size_t i = 0; i < DD; i++) Sh[i] = k3_f32bf(swork[i]);
+            }
+        goto kda_post;
+    }
+
     if (!S) {
         /* Dereferenced at a computed offset immediately below; an unchecked NULL here
          * is a wild write, not a missing result. */
@@ -1040,6 +1075,7 @@ void k3_kda_layer(float *out, const float *x, const K3KdaW *w, const K3Cfg *c,
                         al + off, bt[(size_t)t * H + h], D, D);
         }
 
+kda_post:
     /* 7/8/9. head-wise RMSNorm, THEN the gate, THEN the output projection */
     for (int t = 0; t < T; t++) {
         const float *xt = x + (size_t)t * E;

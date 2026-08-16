@@ -80,6 +80,12 @@ typedef struct {
      * fixture and the oracle were built against) is the default. See
      * k3_mla_cached_latent for why this is exact rather than an approximation. */
     int mla_latent_kv;     /* 0 = expanded k/v, 1 = absorbed latent */
+    /* Store the KDA recurrent matrix as bf16 rather than fp32, halving the largest
+     * per-sequence term. Also a runtime choice, also defaulting to the exact layout
+     * every fixture was built against. Unlike mla_latent_kv this is NOT exact: it
+     * rounds a RECURRENT state, so the error compounds. Measure before trusting it --
+     * scale_test reports the drift at real widths. */
+    int kda_state_bf16;    /* 0 = fp32 state, 1 = bf16 state */
 
     /* Stable LatentMoE. 92 of the 93 layers. */
     int n_experts;         /* 896   */
@@ -272,6 +278,18 @@ static inline float k3_bf16f(uint16_t h)
     return v.f;
 }
 
+/* f32 -> bf16, round to nearest even. The reverse of k3_bf16f, which is a pure shift.
+ * Truncating instead would bias every rounding one way, and in a recurrent state a
+ * one-sided bias accumulates instead of cancelling. A NaN payload can round into an
+ * infinity here; that is acceptable for weights and state, both of which are finite by
+ * the time they reach this, and a NaN state is already a failed run. */
+static inline uint16_t k3_f32bf(float f)
+{
+    union { float f; uint32_t u; } v; v.f = f;
+    const uint32_t r = (v.u >> 16) & 1u;
+    return (uint16_t)((v.u + 0x7FFFu + r) >> 16);
+}
+
 void k3_matmul_bf16(float *y, const float *x, const uint16_t *W, int in, int out);
 
 /* The one call every trunk matmul goes through. Dispatch is a predictable branch on a
@@ -406,6 +424,19 @@ static inline size_t k3_kv_floats_per_pos(const K3Cfg *c)
 {
     return c->mla_latent_kv ? (size_t)c->kv_lora
                             : (size_t)c->n_heads * (size_t)(c->qk_nope + c->v_head);
+}
+
+/* Floats of per-sequence KDA state, per layer: the recurrent matrix followed by the
+ * ShortConv history. The matrix may be bf16, which halves the dominant term; the
+ * history stays fp32, being 2%% of the bytes and read elementwise where a silent type
+ * change would be read as garbage. Callers MUST size with this rather than by hand --
+ * getting it wrong shifts the ShortConv state under the recurrent matrix. */
+static inline size_t k3_kda_state_floats(const K3Cfg *c)
+{
+    const size_t P = (size_t)c->kda_heads * (size_t)c->kda_head_dim;
+    const size_t S = P * (size_t)c->kda_head_dim;
+    return (c->kda_state_bf16 ? (S + 1) / 2 : S)
+         + (size_t)3 * P * (size_t)(c->conv_k - 1);
 }
 
 /* Tokens per inverted expert sweep. The repo's own trace saturates the distinct-expert

@@ -2773,6 +2773,32 @@ The arithmetic is untouched. An expert applied to five tokens still runs five ti
 only the fetch order changes, and with it the order each token's latent aggregate
 accumulates. GATE 1 and GATE 2 gate this path on tokens.
 
+### The state that bounds the batch
+
+With the MLA cache absorbed and the expert sweep inverted, the last per-sequence term
+standing is the KDA recurrent matrix: **462 MB across the 69 KDA layers**, fixed
+regardless of context. `--kda-state-bf16` halves it to 248 MB.
+
+That one is *lossy* — it rounds a state that feeds itself — so it is measured, at real
+width, rather than asserted:
+
+```
+bf16 KDA recurrent state, drift at real width
+  state floats: fp32 1683456 (6.7 MB), bf16 897024 (3.6 MB)   [per layer]
+   token  state rel err output rel err
+       1     1.654e-01%     0.000e+00%
+       4     1.663e-01%     1.121e-02%
+      16     1.663e-01%     1.418e-02%
+      64     1.663e-01%     1.418e-02%
+```
+
+**The drift saturates instead of compounding.** It sits at the level of one bf16
+rounding and stays there, because KDA's decay fades old error exactly as fast as it
+fades old contributions — the same property that makes its memory constant in context
+also makes its error constant in time. `./bin/scale_test` reproduces it with no
+checkpoint. GATE 5 of the oracle requires the same tokens; the drift number is reported
+rather than gated, because what is tolerable depends on the run.
+
 **What this does and does not ship.** `k3_moe` dispatches to the inverted sweep whenever
 `T > 1`, chunked at `K3_MOE_CHUNK` (64). Today that means **prefill**, where the whole
 prompt is in hand at once — a 64-token prompt fetches about 106 distinct experts per

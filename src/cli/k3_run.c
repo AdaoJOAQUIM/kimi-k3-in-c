@@ -147,6 +147,9 @@ static void usage(FILE *f)
 "  --incremental         carry KV cache and recurrent state between tokens\n"
 "  --mla-latent          cache the MLA latent, not the expanded k/v: 42.78x less\n"
 "                        memory per position, identical output. Needs --incremental\n"
+"  --kda-state-bf16      halve the KDA recurrent state (462 MB -> 248 MB per\n"
+"                        sequence). LOSSY but stable: drift saturates at 0.17%%,\n"
+"                        it does not compound. See ./bin/scale_test\n"
 "  --tok DIR             directory with tiktoken.model and tokenizer_config.json\n"
 "\n"
 "diagnostics:\n"
@@ -259,8 +262,7 @@ static int forward(Weights *w, const K3Cfg *c, K3Cache *cache, const int *ids, i
 {
     const int E = c->hidden;
     const int maxb = c->n_layers / c->attn_res_block + 2;
-    const int P = c->kda_heads * c->kda_head_dim;
-    const size_t kper = (size_t)P * c->kda_head_dim + (size_t)3 * P * (c->conv_k - 1);
+    const size_t kper = k3_kda_state_floats(c);
 
     for (int t = 0; t < T; t++)
         k3_embed_row(h + (size_t)t * E, w->mb.embed, w->mb.wdt, ids[t], E);
@@ -356,6 +358,7 @@ int main(int argc, char **argv)
     const char *preset_name = NULL;
     int incremental = 0;
     int mla_latent = 0;
+    int kda_bf16 = 0;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--ids") && i + 1 < argc) ids_s = argv[++i];
         else if (!strcmp(argv[i], "--prompt") && i + 1 < argc) prompt_text = argv[++i];
@@ -370,6 +373,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--trunk-gb") && i + 1 < argc) trunk_gb = atof(argv[++i]);
         else if (!strcmp(argv[i], "--incremental")) incremental = 1;
         else if (!strcmp(argv[i], "--mla-latent")) mla_latent = 1;
+        else if (!strcmp(argv[i], "--kda-state-bf16")) kda_bf16 = 1;
         else if (!strcmp(argv[i], "--dump-logits") && i + 1 < argc) logits_path = argv[++i];
         else if (!strcmp(argv[i], "--dump-cache-trace") && i + 1 < argc) trace_dir = argv[++i];
         else if (!strcmp(argv[i], "--preset") && i + 1 < argc) {
@@ -417,6 +421,13 @@ int main(int argc, char **argv)
     /* Set AFTER the config is read: mla_latent_kv is a runtime choice, not a field of
      * the checkpoint, and k3_cfg_load must never see it as something to validate. */
     c.mla_latent_kv = mla_latent;
+    c.kda_state_bf16 = kda_bf16;
+    if (kda_bf16)
+        printf("NOTE: --kda-state-bf16 halves the KDA recurrent state and is LOSSY.\n"
+               "      Measured at real width, the drift SATURATES rather than\n"
+               "      compounding: 0.17%% on the state and 0.014%% on the output, flat\n"
+               "      from token 4 to 64, because the decay fades old error as fast as\n"
+               "      it fades old contributions. Run ./bin/scale_test to reproduce.\n\n");
     if (mla_latent && !incremental)
         printf("NOTE: --mla-latent only affects the KV cache, which exists only under\n"
                "      --incremental. Full recompute carries no cache and is unchanged.\n\n");
@@ -674,8 +685,7 @@ int main(int argc, char **argv)
     const int Tmax = np + gen + 1;
     const int E = c.hidden;
     const int maxb = c.n_layers / c.attn_res_block + 2;
-    const int P = c.kda_heads * c.kda_head_dim;
-    const size_t kper = (size_t)P * c.kda_head_dim + (size_t)3 * P * (c.conv_k - 1);
+    const size_t kper = k3_kda_state_floats(&c);
 
     /* The model-level aggregator lays out fold[E] followed by (nb+1) source rows of E
      * inside scratch, and nb reaches n_layers/attn_res_block = 8 at full depth. So

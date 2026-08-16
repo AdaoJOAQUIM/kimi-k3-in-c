@@ -188,8 +188,7 @@ static void forward(Model *m, const K3Cfg *c, const int *ids, int T, float *logi
     const int E = c->hidden;
     const int maxb = c->n_layers / c->attn_res_block + 2;
     const int P = c->kda_heads * c->kda_head_dim;
-    const size_t kper = (size_t)P * (size_t)c->kda_head_dim
-                      + (size_t)3 * (size_t)P * (size_t)(c->conv_k - 1);
+    const size_t kper = k3_kda_state_floats(c);
 
     for (int t = 0; t < T; t++)
         memcpy(h + (size_t)t * E, m->embed + (size_t)ids[t] * E,
@@ -350,8 +349,9 @@ int main(int argc, char **argv)
      * position and is claimed to be an exact reassociation rather than an
      * approximation, so it has to reproduce the SAME tokens. If it ever does not, the
      * claim is wrong and this is where that shows up. */
-    for (int kvmode = 0; kvmode < 2; kvmode++) {
-        c.mla_latent_kv = kvmode;
+    for (int kvmode = 0; kvmode < 3; kvmode++) {
+        c.mla_latent_kv   = (kvmode >= 1);
+        c.kda_state_bf16  = (kvmode == 2);
         const size_t kvper  = (size_t)T * k3_kv_floats_per_pos(&c);   /* per layer */
         const size_t rpper  = (size_t)T * c.qk_rope;
         float *kvc = (float *)calloc(kvper * (size_t)c.n_layers, sizeof(float));
@@ -413,15 +413,17 @@ int main(int argc, char **argv)
             }
             for (int i = np; i < T; i++) if (gi[i] == full[i]) iok++;
         }
+        static const char *nm[3] = { "incremental", "incr+latent", "incr+kda16" };
+        static const char *wh[3] = { "KV cache + carried KDA state",
+                                     "absorbed MLA, latent KV cache",
+                                     "+ bf16 KDA recurrent state (LOSSY)" };
         printf("GATE %d  %-13s: %d/%d generated tokens match full_ids"
-               "  <- %s\n", kvmode ? 4 : 3,
-               kvmode ? "incr+latent" : "incremental", iok, T - np,
-               kvmode ? "absorbed MLA, latent KV cache"
-                      : "KV cache + carried KDA state");
+               "  <- %s\n", 3 + kvmode, nm[kvmode], iok, T - np, wh[kvmode]);
         gok = (iok == T - np) ? gok : -1;   /* fail the verdict if incremental diverged */
         free(kvc); free(rpc); free(sc_i); free(h_i); free(br_i); free(ks_i); free(lg_i); free(gi);
     }
     c.mla_latent_kv = 0;
+    c.kda_state_bf16 = 0;
 
     const int pass = (tf_gen_ok == tf_gen) && (gok == T - np);
     printf("\nVERDICT: %s\n", pass ? "ENGINE MATCHES THE REFERENCE EXACTLY"
