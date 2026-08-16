@@ -33,6 +33,15 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   3,600 s and serves repeated ranges, so the published 3,000-per-300 s resolver limit
   costs 96 requests an hour rather than one per expert; and the inverted sweep had to
   land first, since 1,472 fetches per token is hopeless over a network and 147 is not.
+- **`src/io/k3_hub.c`**, the same thing in C: a second `K3ExpertSrc` implementation,
+  backed by libcurl range reads against a manifest, filling the identical two-function
+  seam `k3_cache.c` fills locally. `k3_moe` is unchanged and does not know the
+  difference. Behind `K3_WITH_HTTP` so plain `make` stays dependency-free; `make hub-c`
+  builds it and runs the fixture check through the C path, which passes all four
+  including the swapped-nibble control. CDN URLs are resolved once per shard per hour
+  and cached with their `Expires`; a short read is an error rather than a silent
+  truncation, and the write sink refuses anything past the requested range so a server
+  ignoring `Range` fails instead of overflowing the arena.
 
 - **Absorbed MLA with a latent KV cache**, behind `--mla-latent`. `kv_b` folds into the
   query and into the output once per token rather than expanding into the cache once per

@@ -750,7 +750,7 @@ static void t_mxfp4(const char *dir)
     char *txt = slurp_quiet(p);
     if (!txt) { snprintf(p, sizeof(p), "%s/../mxfp4.json", dir); txt = slurp_quiet(p); }
     if (!txt) {
-        printf("  SKIP  mxfp4          fixture absent; run tools/fetch_mxfp4.py\n");
+        printf("  SKIP  mxfp4          fixture absent; run tools/hub_source.py\n");
         g_skip++;
         return;
     }

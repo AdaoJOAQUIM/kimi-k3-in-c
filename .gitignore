@@ -59,3 +59,6 @@ venv/
 # confusing one to debug.
 !tests/fixtures/
 !tests/fixtures/**
+
+# hub manifests built by tools/hub_source.py --index
+*.idx

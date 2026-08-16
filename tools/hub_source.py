@@ -321,17 +321,51 @@ def cmd_index(hub: Hub, out: str, limit: int | None) -> int:
               % (i, NSHARD, len(ex), len(rows), time.time() - t0), flush=True)
         if limit and len(nlayer_seen) >= limit:
             break
-    man = dict(repo=hub.repo, revision=hub.revision, nshard=NSHARD,
-               group_size=GROUP, geometry=geom,
-               experts=[dict(layer=r[0], expert=r[1], shard=r[2],
-                             off=r[3], nbytes=r[4]) for r in rows])
-    with open(out, "w", encoding="utf-8") as f:
-        json.dump(man, f)
+    if out.endswith(".json"):
+        man = dict(repo=hub.repo, revision=hub.revision, nshard=NSHARD,
+                   group_size=GROUP, geometry=geom,
+                   experts=[dict(layer=r[0], expert=r[1], shard=r[2],
+                                 off=r[3], nbytes=r[4]) for r in rows])
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump(man, f)
+    else:
+        write_manifest_bin(out, hub, geom, rows)
     print("\n%d experts, %d layers -> %s (%.1f MB)"
           % (len(rows), len(nlayer_seen), out, os.path.getsize(out) / 1e6))
     print("%d resolves, %d range reads, %.1f MB read (headers only, no weights)"
           % (hub.resolves, hub.reads, hub.bytes / 1e6))
     return 0
+
+
+MAGIC = b"K3HUBIDX"
+
+
+def write_manifest_bin(path: str, hub: Hub, geom: dict, rows: list) -> None:
+    """Compact binary manifest for the C side.
+
+    Per-expert geometry is identical across the whole checkpoint, so it is written once
+    and each expert keeps only (layer, expert, shard, offset). 82,432 experts land under
+    a megabyte, against 60 MB for the full safetensors index. Records are sorted by
+    (layer, expert) so the reader can binary-search without trusting density.
+
+    Little-endian throughout, and the reader checks the magic and version rather than
+    assuming: a manifest built against a different revision must fail loudly, not
+    silently address the wrong bytes.
+    """
+    rows = sorted(rows, key=lambda r: (r[0], r[1]))
+    repo = hub.repo.encode(); rev = hub.revision.encode()
+    with open(path, "wb") as f:
+        f.write(MAGIC)
+        f.write(struct.pack("<IIIIq", 1, NSHARD, len(rows), GROUP, rows[0][4]))
+        for w in ("w1", "w2", "w3"):
+            m = geom[w]
+            f.write(struct.pack("<qqqqiiii", m["p_off"], m["p_bytes"],
+                                m["s_off"], m["s_bytes"],
+                                m["rows"], m["pcols"], m["scols"], 0))
+        f.write(struct.pack("<I", len(repo))); f.write(repo)
+        f.write(struct.pack("<I", len(rev)));  f.write(rev)
+        for (L, E, sh, off, nb) in rows:
+            f.write(struct.pack("<iiiiq", L, E, sh, 0, off))
 
 
 def main() -> int:

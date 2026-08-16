@@ -217,10 +217,29 @@ identical across the whole checkpoint, so it stores that once and keeps only
 `(shard, offset)` per expert: under a megabyte, against 60 MB for the full safetensors
 index.
 
-**What this is not, yet.** This is the reference implementation and the proof, in
-Python. Wiring it into the engine means a `K3ExpertSrc` whose `get()` issues range reads
-instead of `pread`, which needs an HTTP client the C build does not currently have —
-worth doing behind a compile-time guard so `make` stays dependency-free. And the *trunk*
+**In the engine, in C.** `src/io/k3_hub.c` is a second implementation of `K3ExpertSrc`
+— the same two-function seam `k3_cache.c` fills locally — backed by libcurl range reads
+against a manifest. Nothing in the engine changes: `k3_moe` already calls `src->get()`
+and does not care where the bytes come from. It is behind `K3_WITH_HTTP` so plain `make`
+stays dependency-free; `make hub-c` opts in and runs the same fixture check through the
+C path:
+
+```console
+$ make hub-c
+  PASS  packed bytes are identical         0 of 114688 bytes differ
+  PASS  scale bytes are identical          0 of 7168 bytes differ
+  PASS  dequantised floats are exact       0 of 229376 values differ, zero tolerance
+  PASS  swapped-nibble control differs     as it must
+
+hub: moonshotai/Kimi-K3@main, 896 experts, 2 slots
+  1 resolves, 0.02 GB read, 0 errors
+
+VERDICT: C HUB SOURCE REPRODUCES THE GATED FIXTURE EXACTLY
+```
+
+**What is still missing.** Fetches are sequential on one reused easy handle, which keeps
+the connection and TLS session but leaves the obvious win — overlapping them with
+`curl_multi` — on the table. The CLI does not yet take a `--hub` flag. And the *trunk*
 still has to come from somewhere: 113.49 GB of always-active weights, read every token,
 which only amortises across a batch.
 
