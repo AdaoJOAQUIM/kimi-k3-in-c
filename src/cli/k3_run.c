@@ -145,6 +145,8 @@ static void usage(FILE *f)
 "generation:\n"
 "  --gen N               tokens to generate (default 8)\n"
 "  --incremental         carry KV cache and recurrent state between tokens\n"
+"  --mla-latent          cache the MLA latent, not the expanded k/v: 42.78x less\n"
+"                        memory per position, identical output. Needs --incremental\n"
 "  --tok DIR             directory with tiktoken.model and tokenizer_config.json\n"
 "\n"
 "diagnostics:\n"
@@ -287,7 +289,7 @@ static int forward(Weights *w, const K3Cfg *c, K3Cache *cache, const int *ids, i
             w->lay[L].moe.layer = L;
         }
         if (w->kvc && w->mla_slot[L] >= 0) {
-            const size_t kvper = (size_t)w->kv_cap * c->n_heads * (c->qk_nope + c->v_head);
+            const size_t kvper = (size_t)w->kv_cap * k3_kv_floats_per_pos(c);
             const size_t rpper = (size_t)w->kv_cap * c->qk_rope;
             const int mi = w->mla_slot[L];
             k3_decoder_layer_inc(h, br, &nb, &w->lay[L].lay, c, L, T,
@@ -353,6 +355,7 @@ int main(int argc, char **argv)
     double cache_gb = 64.0, trunk_gb = 16.0;
     const char *preset_name = NULL;
     int incremental = 0;
+    int mla_latent = 0;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--ids") && i + 1 < argc) ids_s = argv[++i];
         else if (!strcmp(argv[i], "--prompt") && i + 1 < argc) prompt_text = argv[++i];
@@ -366,6 +369,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--trunk") && i + 1 < argc) trunk_dir = argv[++i];
         else if (!strcmp(argv[i], "--trunk-gb") && i + 1 < argc) trunk_gb = atof(argv[++i]);
         else if (!strcmp(argv[i], "--incremental")) incremental = 1;
+        else if (!strcmp(argv[i], "--mla-latent")) mla_latent = 1;
         else if (!strcmp(argv[i], "--dump-logits") && i + 1 < argc) logits_path = argv[++i];
         else if (!strcmp(argv[i], "--dump-cache-trace") && i + 1 < argc) trace_dir = argv[++i];
         else if (!strcmp(argv[i], "--preset") && i + 1 < argc) {
@@ -410,6 +414,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "ABORTED: the model config could not be read with confidence.\n");
         return 2;
     }
+    /* Set AFTER the config is read: mla_latent_kv is a runtime choice, not a field of
+     * the checkpoint, and k3_cfg_load must never see it as something to validate. */
+    c.mla_latent_kv = mla_latent;
+    if (mla_latent && !incremental)
+        printf("NOTE: --mla-latent only affects the KV cache, which exists only under\n"
+               "      --incremental. Full recompute carries no cache and is unchanged.\n\n");
     if (want_layers > 0 && want_layers < c.n_layers) {
         printf("NOTE: binding only the first %d of %d layers. Output is NOT the full "
                "model; it is a partial stack for testing the machinery.\n\n",
@@ -489,13 +499,14 @@ int main(int argc, char **argv)
      * than letting a long prompt get 40 minutes into a run and then be OOM-killed. Only
      * incremental decode allocates the KV cache; full recompute carries no cache. */
     if (incremental) {
-        const double kv_need = (double)(np + gen + 1) * K3_KV_BYTES_PER_POS;
+        const double kv_per_pos = k3_kv_bytes_per_pos(&c);
+        const double kv_need = (double)(np + gen + 1) * kv_per_pos;
         const double avail   = mem_available_bytes();
         char kb[32], ab[32];
         human(kv_need, kb, sizeof kb);
         human(avail, ab, sizeof ab);
         printf("  KV cache : %s for %d positions (%.2f MB/position)\n",
-               kb, np + gen + 1, K3_KV_BYTES_PER_POS / 1e6);
+               kb, np + gen + 1, kv_per_pos / 1e6);
         if (avail > 0.0 && kv_need > avail * 0.9) {
             fprintf(stderr,
                 "\nREFUSING: the KV cache for %d positions needs %s but only %s is\n"
@@ -720,7 +731,7 @@ int main(int argc, char **argv)
         for (int L = 0; L < NL; L++)
             w.mla_slot[L] = k3_is_mla(&c, L) ? w.n_mla++ : -1;
         w.kv_cap = Tmax;
-        const size_t kvper = (size_t)w.kv_cap * c.n_heads * (c.qk_nope + c.v_head);
+        const size_t kvper = (size_t)w.kv_cap * k3_kv_floats_per_pos(&c);
         const size_t rpper = (size_t)w.kv_cap * c.qk_rope;
         const double kvb = (double)(kvper + rpper) * w.n_mla * sizeof(float);
         human(kvb, b1, sizeof b1);

@@ -264,6 +264,18 @@ void k3_matmul(float *y, const float *x, const float *W, int in, int out)
  *   position across the 24 MLA layers. A 64-token generation is therefore 151 MB of
  *   KV cache, small enough not to affect the memory budget at any preset.
  *
+ *   That argument holds only for the NAIVE latent cache described above. It does not
+ *   hold for the absorbed form, which never re-expands: kv_b folds into the query and
+ *   into the output once per TOKEN instead of once per position, so the O(T) sweep it
+ *   objects to does not exist. See k3_mla_cached_latent, selected by c->mla_latent_kv,
+ *   which takes the 42.78x with no per-position expansion. The expanded layout stays
+ *   the default because every op fixture and the oracle were built against it; the
+ *   absorbed path is gated against this one by GATE 4 of the tiny-model oracle.
+ *
+ *   "small enough not to affect the memory budget at any preset" is true at 64 tokens
+ *   and false well before the ceiling: 2.37 MB per position is 19.38 GB at 8192 and
+ *   310 GB at 131072, which is what the REFUSING path in the CLI exists to catch.
+ *
  *   The rope slot is cached separately because it is SHARED across heads: 64 values per
  *   position, not per head. Folding it into the per-head block would waste 96x the space
  *   and, worse, invites treating it as per-head somewhere.
@@ -282,6 +294,13 @@ void k3_mla_cached(float *out, const float *x, const K3MlaW *w, const K3Cfg *c,
     const int kvw = c->kv_lora + qr;              /* 576: latent + shared rope slot */
     const int kvd = qn + vh;                      /* 256: cached width per head    */
     const float scale = 1.0f / sqrtf((float)qh);  /* :359, over qh not qn           */
+    /* The absorbed layout is a different cache shape, so it has to branch before any
+     * indexing happens. Without a cache there is nothing to compress and the flag is
+     * ignored: k3_mla must keep behaving exactly as the op fixtures gate it. */
+    if (c->mla_latent_kv && kvc) {
+        k3_mla_cached_latent(out, x, w, c, T, scratch, kvc, ropec, cached, cap);
+        return;
+    }
     if (!kvc) cached = 0;
     const int last = cached + T - 1;              /* highest absolute position      */
     if (kvc && last >= cap) {
@@ -363,6 +382,162 @@ void k3_mla_cached(float *out, const float *x, const K3MlaW *w, const K3Cfg *c,
     }
     #undef K3_KV_AT
     #undef K3_ROPE_AT
+}
+
+/* Accumulate the scaled ROWS of a tagged weight matrix:
+ *     dst[l] = sum_r src[r] * W[(r0 + r) * ncol + l]
+ *
+ * This contracts over the ROW index, which is the transpose of what k3_mmw does, and
+ * it is the one primitive MLA absorption needs. It stays cache friendly because each
+ * step is a contiguous axpy along one row; nothing is strided.
+ *
+ * No zero-skipping on src[r]: a * W is not always 0 when a is 0, and dropping the term
+ * would diverge from the expanded path on non-finite weights instead of matching it.
+ */
+static void k3_mmw_rows_t(float *dst, const float *src, const void *W, int wdt,
+                          size_t r0, int nrow, int ncol)
+{
+    for (int l = 0; l < ncol; l++) dst[l] = 0.0f;
+    if (wdt == K3_WBF16) {
+        const uint16_t *wr = (const uint16_t *)W + r0 * (size_t)ncol;
+        for (int r = 0; r < nrow; r++, wr += ncol) {
+            const float a = src[r];
+            for (int l = 0; l < ncol; l++) dst[l] += a * k3_bf16f(wr[l]);
+        }
+    } else {
+        const float *wr = (const float *)W + r0 * (size_t)ncol;
+        for (int r = 0; r < nrow; r++, wr += ncol) {
+            const float a = src[r];
+            for (int l = 0; l < ncol; l++) dst[l] += a * wr[l];
+        }
+    }
+}
+
+/* MLA with the compressed latent cached instead of the expanded per-head k and v.
+ *
+ * WHY THIS IS NOT THE VERSION k3_mla_cached REJECTS
+ *   The comment above k3_mla_cached rejects latent caching because re-expanding every
+ *   cached position through kv_b costs an O(T) sweep of 12.6M-MAC matmuls per layer
+ *   per token. That is true of the naive form. This one never re-expands. kv_b splits
+ *   per head into W_UK (rows 0..qk_nope) and W_UV (rows qk_nope..qk_nope+v_head), and
+ *   both fold out of the O(T) loop by pure reassociation:
+ *
+ *     score:  q . (W_UK[h] . c)        ==  (W_UK[h]^T . q) . c
+ *     output: sum_s p_s (W_UV[h] . c_s) ==  W_UV[h] . (sum_s p_s c_s)
+ *
+ *   So kv_b is touched twice per head per TOKEN -- once to fold into the query, once to
+ *   expand the accumulated latent -- and never once per position. What is left in the
+ *   O(T) loop is a 512-wide dot instead of a 128-wide one and a 512-wide accumulate
+ *   instead of 128, so the per-position arithmetic rises 3.4x while the per-position
+ *   MEMORY falls 42.78x. On this engine the attention path is a rounding error next to
+ *   25.83 GB of expert reads per token, and the memory is the wall.
+ *
+ * EXACTNESS
+ *   Both identities above are reassociations, not approximations: no term is dropped
+ *   and no rank is truncated. Float addition is not associative, so the last bits move;
+ *   the tiny-model oracle gates this path against the expanded one on TOKENS, which is
+ *   the property that has to hold.
+ *
+ * The rope term is untouched. It is scored against the shared 64-value slot exactly as
+ * the expanded path does, and skipping it remains the silent bug it always was.
+ */
+void k3_mla_cached_latent(float *out, const float *x, const K3MlaW *w, const K3Cfg *c,
+                          int T, float *scratch,
+                          float *kvc, float *ropec, int cached, int cap)
+{
+    const int E  = c->hidden, H = c->n_heads;
+    const int qn = c->qk_nope, qr = c->qk_rope, vh = c->v_head;
+    const int qh = qn + qr;                       /* 192: the FULL head width      */
+    const int kvw = c->kv_lora + qr;              /* 576: latent + shared rope slot */
+    const int kl  = c->kv_lora;                   /* 512: what actually gets cached */
+    const int kvd = qn + vh;                      /* 256: kv_b's per-head row block */
+    const float scale = 1.0f / sqrtf((float)qh);  /* over qh, not qn, as ever       */
+    const int last = cached + T - 1;
+    if (last >= cap) {
+        fprintf(stderr, "k3_mla_latent: position %d exceeds KV cache capacity %d\n",
+                last, cap);
+        return;
+    }
+
+    /* Disjoint regions, same discipline as k3_mla_cached. qa and cacc replace the
+     * expanded key/value scratch; size with k3_mla_scratch_cached. */
+    float *q    = scratch;                          /* [T][H][qh]  */
+    float *ct   = q    + (size_t)T * H * qh;        /* [kvw] transient, one token */
+    float *ql   = ct   + (size_t)kvw;               /* [q_lora]    */
+    float *qa   = ql   + (size_t)c->q_lora;         /* [kl] absorbed query, one head */
+    float *cacc = qa   + (size_t)kl;                /* [kl] latent-space accumulator */
+    float *acc  = cacc + (size_t)kl;                /* [H][vh]     */
+    float *gbuf = acc  + (size_t)H * vh;            /* [H][vh] gate */
+    float *sc   = gbuf + (size_t)H * vh;            /* [last+1] scores */
+
+    /* ---- per-token projections. The latent is cached AS IS; kv_b is not applied. ---- */
+    for (int t = 0; t < T; t++) {
+        const int p = cached + t;
+        const float *xt = x + (size_t)t * E;
+        k3_mmw(ql, xt, w->q_a, w->wdt, E, c->q_lora);
+        k3_rmsnorm(ql, ql, w->q_a_norm, c->q_lora, c->rms_eps);
+        k3_mmw(q + (size_t)t * H * qh, ql, w->q_b, w->wdt, c->q_lora, H * qh);
+
+        k3_mmw(ct, xt, w->kv_a, w->wdt, E, kvw);
+        /* the norm covers the latent only, never the rope slot */
+        k3_rmsnorm(ct, ct, w->kv_a_norm, c->kv_lora, c->rms_eps);
+        memcpy(ropec + (size_t)p * qr, ct + kl, (size_t)qr * sizeof(float));
+        memcpy(kvc   + (size_t)p * kl, ct,      (size_t)kl * sizeof(float));
+    }
+
+    /* ---- attention, per head, causal ---- */
+    for (int t = 0; t < T; t++) {
+        const int p = cached + t;
+        for (int h = 0; h < H; h++) {
+            const float *qt = q + ((size_t)t * H + h) * qh;
+            /* fold W_UK[h] into the query, ONCE for this head and token */
+            k3_mmw_rows_t(qa, qt, w->kv_b, w->wdt, (size_t)h * kvd, qn, kl);
+
+            float m = -INFINITY;
+            for (int s = 0; s <= p; s++) {                 /* causal: s <= p */
+                const float *cs = kvc   + (size_t)s * kl;
+                const float *kr = ropec + (size_t)s * qr;  /* shared slot */
+                double d = 0.0;
+                for (int i = 0; i < kl; i++) d += (double)qa[i] * (double)cs[i];
+                for (int i = 0; i < qr; i++) d += (double)qt[qn + i] * (double)kr[i];
+                sc[s] = (float)d * scale;
+                if (sc[s] > m) m = sc[s];
+            }
+            double z = 0.0;
+            for (int s = 0; s <= p; s++) { sc[s] = expf(sc[s] - m); z += sc[s]; }
+
+            /* accumulate in LATENT space, then expand once through W_UV[h] */
+            for (int i = 0; i < kl; i++) cacc[i] = 0.0f;
+            for (int s = 0; s <= p; s++) {
+                const float pr = (float)(sc[s] / z);
+                const float *cs = kvc + (size_t)s * kl;
+                for (int i = 0; i < kl; i++) cacc[i] += pr * cs[i];
+            }
+
+            float *o = acc + (size_t)h * vh;
+            for (int j = 0; j < vh; j++) {
+                const size_t row = ((size_t)h * kvd + qn + j) * (size_t)kl;
+                double d = 0.0;
+                if (w->wdt == K3_WBF16) {
+                    const uint16_t *wr = (const uint16_t *)w->kv_b + row;
+                    for (int i = 0; i < kl; i++)
+                        d += (double)cacc[i] * (double)k3_bf16f(wr[i]);
+                } else {
+                    const float *wr = (const float *)w->kv_b + row;
+                    for (int i = 0; i < kl; i++) d += (double)cacc[i] * (double)wr[i];
+                }
+                o[j] = (float)d;
+            }
+        }
+
+        /* ---- output gate then projection. Identical to the expanded path. ---- */
+        if (w->g) {
+            k3_mmw(gbuf, x + (size_t)t * E, w->g, w->wdt, E, H * vh);
+            for (int i = 0; i < H * vh; i++)
+                acc[i] *= 1.0f / (1.0f + expf(-gbuf[i]));
+        }
+        k3_mmw(out + (size_t)t * E, acc, w->o, w->wdt, H * vh, E);
+    }
 }
 
 void k3_mla(float *out, const float *x, const K3MlaW *w, const K3Cfg *c,
@@ -482,6 +657,11 @@ size_t k3_mla_scratch_cached(const K3Cfg *c, int T, int cap, int cached_mode)
              + (size_t)2 * H * vh                      /* acc, gbuf    */
              + (size_t)(cap > T ? cap : T);            /* scores       */
     if (!cached_mode) n += (size_t)T * H * kvd + (size_t)T * c->qk_rope;
+    /* The absorbed path swaps the expanded key/value scratch for two latent-width
+     * buffers: qa (the folded query) and cacc (the latent accumulator). Counted
+     * unconditionally when the flag is set, so ONE sizing call is safe for either
+     * path and a caller can never under-allocate by picking the wrong one. */
+    if (c->mla_latent_kv) n += (size_t)2 * c->kv_lora;
     return n;
 }
 

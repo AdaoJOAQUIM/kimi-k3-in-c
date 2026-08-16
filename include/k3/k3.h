@@ -75,6 +75,11 @@ typedef struct {
     int qk_rope;           /* 64, PRESENT BUT NEVER ROTATED */
     int v_head;            /* 128   */
     int mla_out_gate;      /* 1     */
+    /* Cache the compressed latent instead of the expanded per-head k and v. Not read
+     * from the checkpoint: it is a runtime choice, and zero (the expanded layout every
+     * fixture and the oracle were built against) is the default. See
+     * k3_mla_cached_latent for why this is exact rather than an approximation. */
+    int mla_latent_kv;     /* 0 = expanded k/v, 1 = absorbed latent */
 
     /* Stable LatentMoE. 92 of the 93 layers. */
     int n_experts;         /* 896   */
@@ -197,12 +202,21 @@ size_t k3_mla_scratch(const K3Cfg *c, int T);
 /* Scratch when a KV cache supplies the keys and values. cap is the cache capacity. */
 size_t k3_mla_scratch_cached(const K3Cfg *c, int T, int cap, int cached_mode);
 
-/* MLA with an optional KV cache. kvc is [cap][n_heads*(qk_nope+v_head)] and ropec is
- * [cap][qk_rope]; pass NULL for both to get the self-contained behaviour k3_mla has.
- * See the definition for why the EXPANDED keys are cached rather than the latent. */
+/* MLA with an optional KV cache. ropec is [cap][qk_rope]; kvc is
+ * [cap][k3_kv_floats_per_pos(c)], which is [cap][n_heads*(qk_nope+v_head)] by default
+ * and [cap][kv_lora] when c->mla_latent_kv is set. Pass NULL for both to get the
+ * self-contained behaviour k3_mla has, which never caches and ignores the flag.
+ * When c->mla_latent_kv is set and a cache is supplied, this dispatches to
+ * k3_mla_cached_latent; see there for why that is exact. */
 void   k3_mla_cached(float *out, const float *x, const K3MlaW *w, const K3Cfg *c,
                      int T, float *scratch,
                      float *kvc, float *ropec, int cached, int cap);
+/* The absorbed form: caches the compressed latent and folds kv_b into the query and
+ * the output instead of expanding it into the cache. 42.78x less memory per position,
+ * mathematically identical output. */
+void   k3_mla_cached_latent(float *out, const float *x, const K3MlaW *w, const K3Cfg *c,
+                            int T, float *scratch,
+                            float *kvc, float *ropec, int cached, int cap);
 void   k3_mla(float *out, const float *x, const K3MlaW *w, const K3Cfg *c,
               int T, float *scratch);
 
@@ -372,8 +386,27 @@ extern long k3_expert_drops;
 #define K3_MAX_PROMPT 32768
 #define K3_MAX_GEN     4096
 
-/* Bytes of MLA KV cache per position, measured on the released checkpoint. */
-#define K3_KV_BYTES_PER_POS 2370000.0
+/* Bytes of MLA KV cache per position, measured on the released checkpoint.
+ *   expanded: 24 layers * (96 heads * (128 qk_nope + 128 v_head) + 64 rope) * 4 B
+ *   latent  : 24 layers * (512 kv_lora                            + 64 rope) * 4 B
+ * The ratio is 42.78x, and it is the difference between a context length you can use
+ * and one you cannot. Both are exact; see k3_mla_cached_latent. */
+#define K3_KV_BYTES_PER_POS        2370000.0
+#define K3_KV_LATENT_BYTES_PER_POS   55296.0
+
+/* Bytes per position for whichever MLA cache layout the config selects. */
+static inline double k3_kv_bytes_per_pos(const K3Cfg *c)
+{
+    return c->mla_latent_kv ? K3_KV_LATENT_BYTES_PER_POS : K3_KV_BYTES_PER_POS;
+}
+
+/* Floats of MLA cache per position per layer, for allocation and indexing. The rope
+ * slot is counted separately by the caller, as it is shared across heads either way. */
+static inline size_t k3_kv_floats_per_pos(const K3Cfg *c)
+{
+    return c->mla_latent_kv ? (size_t)c->kv_lora
+                            : (size_t)c->n_heads * (size_t)(c->qk_nope + c->v_head);
+}
 
 /* idx and wt must each hold topk entries. */
 void   k3_moe(float *out, const float *x, const K3MoeW *w, const K3Cfg *c,

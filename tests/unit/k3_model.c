@@ -345,9 +345,14 @@ int main(int argc, char **argv)
      * This must produce the SAME tokens. It is a pure restructuring of when work
      * happens, not what is computed, so anything other than an exact match is a bug in
      * the state carrying, and that is exactly the failure this gate exists to catch. */
-    {
-        const int H = c.n_heads, kvd = c.qk_nope + c.v_head;
-        const size_t kvper  = (size_t)T * H * kvd;      /* per layer */
+    /* Run the same gate twice: once with the expanded per-head k/v cache, once with the
+     * absorbed latent cache (c.mla_latent_kv). The second is 42.78x smaller per
+     * position and is claimed to be an exact reassociation rather than an
+     * approximation, so it has to reproduce the SAME tokens. If it ever does not, the
+     * claim is wrong and this is where that shows up. */
+    for (int kvmode = 0; kvmode < 2; kvmode++) {
+        c.mla_latent_kv = kvmode;
+        const size_t kvper  = (size_t)T * k3_kv_floats_per_pos(&c);   /* per layer */
         const size_t rpper  = (size_t)T * c.qk_rope;
         float *kvc = (float *)calloc(kvper * (size_t)c.n_layers, sizeof(float));
         float *rpc = (float *)calloc(rpper * (size_t)c.n_layers, sizeof(float));
@@ -408,11 +413,15 @@ int main(int argc, char **argv)
             }
             for (int i = np; i < T; i++) if (gi[i] == full[i]) iok++;
         }
-        printf("GATE 3  incremental    : %d/%d generated tokens match full_ids"
-               "  <- KV cache + carried KDA state\n", iok, T - np);
+        printf("GATE %d  %-13s: %d/%d generated tokens match full_ids"
+               "  <- %s\n", kvmode ? 4 : 3,
+               kvmode ? "incr+latent" : "incremental", iok, T - np,
+               kvmode ? "absorbed MLA, latent KV cache"
+                      : "KV cache + carried KDA state");
         gok = (iok == T - np) ? gok : -1;   /* fail the verdict if incremental diverged */
         free(kvc); free(rpc); free(sc_i); free(h_i); free(br_i); free(ks_i); free(lg_i); free(gi);
     }
+    c.mla_latent_kv = 0;
 
     const int pass = (tf_gen_ok == tf_gen) && (gok == T - np);
     printf("\nVERDICT: %s\n", pass ? "ENGINE MATCHES THE REFERENCE EXACTLY"

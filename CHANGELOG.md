@@ -5,6 +5,26 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Absorbed MLA with a latent KV cache**, behind `--mla-latent`. `kv_b` folds into the
+  query and into the output once per token rather than expanding into the cache once per
+  position, so the cache holds the 576-float compressed latent instead of 96 expanded
+  heads: **55,296 B per position instead of 2,365,440, a 42.78x reduction**. Context at
+  131,072 positions costs 7.25 GB rather than 310.04 GB, and 8 GB of cache holds 144,676
+  positions rather than 3,382. Both identities are reassociations, so the output is
+  mathematically identical; the expanded layout remains the default.
+- **GATE 4** in the tiny-model oracle: the whole incremental decode runs twice, once per
+  cache layout, and both must produce the same tokens. This is what backs the exactness
+  claim above.
+
+### Fixed
+
+- The Makefile tracked no header dependencies, so editing `k3.h` left stale objects
+  behind. Because a struct field added anywhere but the end shifts every offset after it,
+  a stale object and a fresh one disagreed about `K3Cfg`'s layout and tests failed in
+  unrelated subsystems with no hint of the cause. All binaries now depend on all headers.
+
 ## [0.1.0] - 2026-07-31
 
 First public release.

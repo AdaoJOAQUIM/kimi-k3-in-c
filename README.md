@@ -1751,6 +1751,54 @@ a hardcoded constant that does not exist.
 
 That is reduction three. Context costs 2.37 MB per position instead of 125.
 
+### Taking the other 42.78x: `--mla-latent`
+
+The paragraph above says the latent is 53 times smaller than the expanded heads and then
+caches the expanded heads anyway. The stated reason is that re-expanding every cached
+position through `kv_b` costs an O(T) sweep of 12.6M-MAC matmuls per layer per token.
+
+That is true of the naive version, and it is not true of the absorbed one. `kv_b` splits
+per head into `W_UK` (rows `0..qk_nope`) and `W_UV` (rows `qk_nope..qk_nope+v_head`), and
+both fold straight out of the O(T) loop:
+
+```
+score:   q · (W_UK[h] · c)          ==  (W_UK[h]ᵀ · q) · c
+output:  Σₛ pₛ (W_UV[h] · cₛ)       ==  W_UV[h] · (Σₛ pₛ cₛ)
+```
+
+Fold `W_UK` into the query once per token, accumulate attention in the 512-wide latent
+space, and expand through `W_UV` once at the end. `kv_b` is touched twice per head per
+**token** instead of once per **position**, so the sweep the comment objects to never
+happens. Both lines are reassociations: no term dropped, no rank truncated.
+
+What is left in the per-position loop is a 512-wide dot instead of 128 and a 512-wide
+accumulate instead of 128, so per-position arithmetic rises 3.4x while per-position memory
+falls 42.78x. On this engine that is a good trade by a wide margin: the attention path is
+a rounding error next to 25.83 GB of expert reads per token, and memory is the wall.
+
+| context | expanded k/v | latent | |
+|---|---|---|---|
+| 4,096 | 9.69 GB | 0.23 GB | |
+| 8,192 | 19.38 GB | 0.45 GB | |
+| 32,768 | 77.51 GB | 1.81 GB | |
+| 131,072 | **310.04 GB** | **7.25 GB** | the difference between refusing and running |
+
+Put the other way: 8 GB of KV cache holds 3,382 positions expanded and 144,676 latent.
+
+```bash
+./bin/k3 ~/k3model --trunk ~/k3trunk --preset laptop \
+         --tok ~/k3model --prompt "..." --gen 8 --incremental --mla-latent
+```
+
+The expanded layout stays the default, because every op fixture and the oracle were built
+against it. The absorbed path is gated against it by **GATE 4** of the tiny-model oracle,
+which runs the whole incremental decode twice and requires the same tokens both times:
+
+```
+GATE 3  incremental  : 20/20 generated tokens match full_ids  <- KV cache + carried KDA state
+GATE 4  incr+latent  : 20/20 generated tokens match full_ids  <- absorbed MLA, latent KV cache
+```
+
 ## 8. Attention residuals: layers that look back
 
 One more structural piece, unusual enough to be worth a section even though it costs no

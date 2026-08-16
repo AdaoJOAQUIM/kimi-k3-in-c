@@ -45,6 +45,13 @@ ENGINE_SRC := src/core/k3_ops.c \
               src/model/k3_bind.c
 ENGINE_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(ENGINE_SRC))
 
+# Every binary depends on every header. Coarse on purpose: this is seven C files and a
+# full rebuild takes seconds, whereas a MISSING header dependency is silent and ugly --
+# adding a field to K3Cfg shifts every offset after it, so a stale object and a fresh
+# one disagree about the struct layout and the tests fail somewhere unrelated. The
+# recipes below filter $^ to sources and objects so these never reach the compiler.
+HEADERS := $(wildcard include/k3/*.h src/*/*.h third_party/*.h)
+
 CLI_SRC    := src/cli/k3_run.c
 CLI_BIN    := $(BIN)/k3
 
@@ -69,46 +76,46 @@ TOK_FILES  ?= $(HOME)/k3model
 
 all: $(CLI_BIN)
 
-$(BUILD)/%.o: %.c
+$(BUILD)/%.o: %.c $(HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
 
-$(CLI_BIN): $(CLI_SRC) $(ENGINE_OBJ) | $(BIN)
+$(CLI_BIN): $(CLI_SRC) $(ENGINE_OBJ) $(HEADERS) | $(BIN)
 	$(CC) $(CFLAGS) $(INCLUDES) $(CLI_SRC) $(ENGINE_OBJ) -o $@ $(LDFLAGS)
 
 $(BIN):
 	@mkdir -p $(BIN)
 
 # Each test links only what it needs, so a failure points at one subsystem.
-$(BIN)/test_ops: tests/unit/test_ops.c $(BUILD)/src/core/k3_ops.o | $(BIN)
-	$(CC) $(CFLAGS) $(INCLUDES) $^ -o $@ $(LDFLAGS)
+$(BIN)/test_ops: tests/unit/test_ops.c $(BUILD)/src/core/k3_ops.o $(HEADERS) | $(BIN)
+	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c %.o,$^) -o $@ $(LDFLAGS)
 
 $(BIN)/test_cache: tests/unit/test_cache.c $(BUILD)/src/cache/k3_cache.o \
                    $(BUILD)/src/io/k3_load.o $(BUILD)/src/io/k3_st.o \
-                   $(BUILD)/src/core/k3_ops.o | $(BIN)
-	$(CC) $(CFLAGS) $(INCLUDES) $^ -o $@ $(LDFLAGS)
+                   $(BUILD)/src/core/k3_ops.o $(HEADERS) | $(BIN)
+	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c %.o,$^) -o $@ $(LDFLAGS)
 
-$(BIN)/test_st: tests/unit/test_st.c $(BUILD)/src/io/k3_st.o | $(BIN)
-	$(CC) $(CFLAGS) $(INCLUDES) $^ -o $@ $(LDFLAGS)
+$(BIN)/test_st: tests/unit/test_st.c $(BUILD)/src/io/k3_st.o $(HEADERS) | $(BIN)
+	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c %.o,$^) -o $@ $(LDFLAGS)
 
 # The tokenizer and config reader are portable C99 with no OpenMP and no platform calls,
 # so they build and are verifiable on any machine, including one with no checkpoint.
-$(BIN)/test_tok: tests/unit/test_tok.c | $(BIN)
+$(BIN)/test_tok: tests/unit/test_tok.c $(HEADERS) | $(BIN)
 	$(CC) -O2 -std=c99 $(WARN) -Wno-unused-function $(INCLUDES) $< -o $@
 
-$(BIN)/test_cfg: tests/unit/test_cfg.c src/core/k3_ops.c | $(BIN)
-	$(CC) -O2 -std=c99 $(WARN) -Wno-unused-function $(INCLUDES) $^ -o $@ -lm
+$(BIN)/test_cfg: tests/unit/test_cfg.c src/core/k3_ops.c $(HEADERS) | $(BIN)
+	$(CC) -O2 -std=c99 $(WARN) -Wno-unused-function $(INCLUDES) $(filter %.c,$^) -o $@ -lm
 
 # Allocates at REAL model widths (a ~1.8 GB KDA layer), so it needs the optimised build
 # rather than the portable C99 one the tokenizer and config tests use.
-$(BIN)/scale_test: tests/unit/scale_test.c $(BUILD)/src/core/k3_ops.o | $(BIN)
-	$(CC) $(CFLAGS) $(INCLUDES) $^ -o $@ $(LDFLAGS)
+$(BIN)/scale_test: tests/unit/scale_test.c $(BUILD)/src/core/k3_ops.o $(HEADERS) | $(BIN)
+	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c %.o,$^) -o $@ $(LDFLAGS)
 
-$(BIN)/k3_model: tests/unit/k3_model.c $(BUILD)/src/core/k3_ops.o | $(BIN)
-	$(CC) $(CFLAGS) $(INCLUDES) $^ -o $@ $(LDFLAGS)
+$(BIN)/k3_model: tests/unit/k3_model.c $(BUILD)/src/core/k3_ops.o $(HEADERS) | $(BIN)
+	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c %.o,$^) -o $@ $(LDFLAGS)
 
-$(BIN)/bench_kernels: benchmarks/bench_kernels.c $(BUILD)/src/core/k3_ops.o | $(BIN)
-	$(CC) $(CFLAGS) $(INCLUDES) $^ -o $@ $(LDFLAGS)
+$(BIN)/bench_kernels: benchmarks/bench_kernels.c $(BUILD)/src/core/k3_ops.o $(HEADERS) | $(BIN)
+	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c %.o,$^) -o $@ $(LDFLAGS)
 
 ## test: everything that needs no model weights
 test: $(TEST_BINS)
@@ -133,11 +140,11 @@ weights-test: $(WEIGHT_BINS)
 	./$(BIN)/test_real_layer $(SHARD_DIR) 1 4 8
 
 $(BIN)/test_expert: tests/unit/test_expert.c $(BUILD)/src/io/k3_load.o \
-                    $(BUILD)/src/io/k3_st.o $(BUILD)/src/core/k3_ops.o | $(BIN)
-	$(CC) $(CFLAGS) $(INCLUDES) $^ -o $@ $(LDFLAGS)
+                    $(BUILD)/src/io/k3_st.o $(BUILD)/src/core/k3_ops.o $(HEADERS) | $(BIN)
+	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c %.o,$^) -o $@ $(LDFLAGS)
 
-$(BIN)/test_real_layer: tests/unit/test_real_layer.c $(ENGINE_OBJ) | $(BIN)
-	$(CC) $(CFLAGS) $(INCLUDES) $^ -o $@ $(LDFLAGS)
+$(BIN)/test_real_layer: tests/unit/test_real_layer.c $(ENGINE_OBJ) $(HEADERS) | $(BIN)
+	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c %.o,$^) -o $@ $(LDFLAGS)
 
 ## tok: tokenizer parity against the reference implementation
 tok: $(BIN)/test_tok
