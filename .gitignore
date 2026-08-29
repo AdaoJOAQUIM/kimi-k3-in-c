@@ -1,16 +1,29 @@
 ```
-# Compiled and build artifacts
+# CMake build directories
+build/
+build_*/
+
+# CMake files
+CMakeCache.txt
+CMakeFiles/
+
+# Compiled object files
 *.o
 *.obj
-*.out
-bin/
-build/
-build_cmake/
-# Python cache
-__pycache__/
-*.pyc
-# Logs and temp files
+
+# Executables and libraries
+*.a
+*.so
+*.dll
+*.exe
+
+# Test logs
+Testing/Temporary/*.log
+
+# Temporary build files
+*.d
+*.bin
+
+# Logs
 *.log
-# Testing temporary files
-build_cmake/Testing/Temporary/
 ```
