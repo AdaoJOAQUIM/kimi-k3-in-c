@@ -59,6 +59,7 @@ add_library(k3 STATIC
   src/io/k3_st.c
   src/io/k3_load.c
   src/io/k3_trunk.c
+  src/io/k3_ghost.c
   src/cache/k3_cache.c
   src/model/k3_bind.c)
 
@@ -99,6 +100,7 @@ k3_add_test(test_cfg    tests/unit/test_cfg.c)
 k3_add_test(test_tok    tests/unit/test_tok.c)
 k3_add_test(scale_test  tests/unit/scale_test.c)
 k3_add_test(k3_model    tests/unit/k3_model.c)
+k3_add_test(test_ghost  tests/unit/test_ghost.c)
 
 set(FIX ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
 
@@ -110,6 +112,7 @@ add_test(NAME cache      COMMAND test_cache ${FIX}/cache)
 add_test(NAME config     COMMAND test_cfg   fixture ${FIX}/ref_k3.json)
 add_test(NAME scale      COMMAND scale_test)
 add_test(NAME oracle     COMMAND k3_model   ${FIX})
+add_test(NAME ghost      COMMAND test_ghost)
 add_test(NAME safetensors COMMAND test_st   ${FIX}/st ${CMAKE_CURRENT_BINARY_DIR}/idx.json
          plain.f32.2d plain.bf16.1d tricky.f16.1d packed.u8.2d scalar.f32 second.shard.f32)
 

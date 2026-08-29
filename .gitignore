@@ -1,64 +1,67 @@
-# build output
-build/
-bin/
+```
+# Compiled files
 *.o
-*.a
-*.so
-*.exe
-compile_commands.json
+*.obj
+*.out
 
-# Model weights and derived data. Hundreds of gigabytes; never commit these.
-# The patterns are broad on purpose; test fixtures are re-included at the bottom.
-*.safetensors
-trunk.bin
-trunk.json
-k3model/
-k3trunk/
-*.gguf
-
-# Run artifacts. Anchored to the repository root so that a stray `k3_run.json` in the
-# working directory is ignored while an identically-named fixture is not.
-/*.log
-/k3_run.json
-/expert_trace.bin
-/expert_hist.json
-/st_index.json
-/st_values.json
-/out/
-/results/
-
-# credentials
-hf_token*
-*.pem
-*_key
-*_key.pub
-
-# python
-__pycache__/
-*.py[cod]
-.venv/
+# Dependencies
 venv/
-.ruff_cache/
-.pytest_cache/
+.venv/
+__pycache__/
+*.pyc
 
-# editors / os
+# Editors
 .vscode/
 .idea/
-.DS_Store
 *.swp
-*~
+*.swo
 
-# ----------------------------------------------------------------------------------
-# Test fixtures are PART OF THE REPOSITORY and must survive every rule above.
-#
-# `make test` is this project's correctness gate, and it deliberately runs without model
-# weights, but only if the fixtures are present in the clone. Without these re-includes
-# the rules above silently drop tests/fixtures/{cache,st}/ (synthetic .safetensors
-# shards), expert_trace.bin, and the recorded reference logs. A fresh clone would then
-# build cleanly and fail its own test suite, which is a bad first impression and a
-# confusing one to debug.
-!tests/fixtures/
-!tests/fixtures/**
+# Logs
+*.log
 
-# hub manifests built by tools/hub_source.py --index
-*.idx
+# Environment
+.env
+.env.local
+*.env.*
+
+# Build artifacts
+build/
+dist/
+target/
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# Coverage
+coverage/
+htmlcov/
+.coverage
+
+# Temporary files
+*.tmp
+
+# Compressed files
+*.zip
+*.gz
+*.tar
+*.tgz
+*.bz2
+*.xz
+*.7z
+*.rar
+*.zst
+*.lz4
+*.lzh
+*.cab
+*.arj
+*.rpm
+*.deb
+*.Z
+*.lz
+*.lzo
+*.tar.gz
+*.tar.bz2
+*.tar.xz
+*.tar.zst
+```

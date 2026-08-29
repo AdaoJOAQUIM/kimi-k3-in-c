@@ -1,0 +1,87 @@
+[
+{
+  "directory": "/workspace/build_cmake",
+  "command": "/usr/bin/cc  -I/workspace/include -I/workspace/include/k3 -I/workspace/third_party -I/workspace/src/core -I/workspace/src/io -I/workspace/src/cache -I/workspace/src/model -I/workspace/src/tokenizer -O3 -DNDEBUG -Wall -Wextra -Wpointer-arith -Wshadow -Wvla -Wno-unused-parameter -ffp-contract=off -mavx2 -mfma -fopenmp -std=gnu99 -o CMakeFiles/k3.dir/src/core/k3_ops.c.o -c /workspace/src/core/k3_ops.c",
+  "file": "/workspace/src/core/k3_ops.c"
+},
+{
+  "directory": "/workspace/build_cmake",
+  "command": "/usr/bin/cc  -I/workspace/include -I/workspace/include/k3 -I/workspace/third_party -I/workspace/src/core -I/workspace/src/io -I/workspace/src/cache -I/workspace/src/model -I/workspace/src/tokenizer -O3 -DNDEBUG -Wall -Wextra -Wpointer-arith -Wshadow -Wvla -Wno-unused-parameter -ffp-contract=off -mavx2 -mfma -fopenmp -std=gnu99 -o CMakeFiles/k3.dir/src/io/k3_st.c.o -c /workspace/src/io/k3_st.c",
+  "file": "/workspace/src/io/k3_st.c"
+},
+{
+  "directory": "/workspace/build_cmake",
+  "command": "/usr/bin/cc  -I/workspace/include -I/workspace/include/k3 -I/workspace/third_party -I/workspace/src/core -I/workspace/src/io -I/workspace/src/cache -I/workspace/src/model -I/workspace/src/tokenizer -O3 -DNDEBUG -Wall -Wextra -Wpointer-arith -Wshadow -Wvla -Wno-unused-parameter -ffp-contract=off -mavx2 -mfma -fopenmp -std=gnu99 -o CMakeFiles/k3.dir/src/io/k3_load.c.o -c /workspace/src/io/k3_load.c",
+  "file": "/workspace/src/io/k3_load.c"
+},
+{
+  "directory": "/workspace/build_cmake",
+  "command": "/usr/bin/cc  -I/workspace/include -I/workspace/include/k3 -I/workspace/third_party -I/workspace/src/core -I/workspace/src/io -I/workspace/src/cache -I/workspace/src/model -I/workspace/src/tokenizer -O3 -DNDEBUG -Wall -Wextra -Wpointer-arith -Wshadow -Wvla -Wno-unused-parameter -ffp-contract=off -mavx2 -mfma -fopenmp -std=gnu99 -o CMakeFiles/k3.dir/src/io/k3_trunk.c.o -c /workspace/src/io/k3_trunk.c",
+  "file": "/workspace/src/io/k3_trunk.c"
+},
+{
+  "directory": "/workspace/build_cmake",
+  "command": "/usr/bin/cc  -I/workspace/include -I/workspace/include/k3 -I/workspace/third_party -I/workspace/src/core -I/workspace/src/io -I/workspace/src/cache -I/workspace/src/model -I/workspace/src/tokenizer -O3 -DNDEBUG -Wall -Wextra -Wpointer-arith -Wshadow -Wvla -Wno-unused-parameter -ffp-contract=off -mavx2 -mfma -fopenmp -std=gnu99 -o CMakeFiles/k3.dir/src/io/k3_ghost.c.o -c /workspace/src/io/k3_ghost.c",
+  "file": "/workspace/src/io/k3_ghost.c"
+},
+{
+  "directory": "/workspace/build_cmake",
+  "command": "/usr/bin/cc  -I/workspace/include -I/workspace/include/k3 -I/workspace/third_party -I/workspace/src/core -I/workspace/src/io -I/workspace/src/cache -I/workspace/src/model -I/workspace/src/tokenizer -O3 -DNDEBUG -Wall -Wextra -Wpointer-arith -Wshadow -Wvla -Wno-unused-parameter -ffp-contract=off -mavx2 -mfma -fopenmp -std=gnu99 -o CMakeFiles/k3.dir/src/cache/k3_cache.c.o -c /workspace/src/cache/k3_cache.c",
+  "file": "/workspace/src/cache/k3_cache.c"
+},
+{
+  "directory": "/workspace/build_cmake",
+  "command": "/usr/bin/cc  -I/workspace/include -I/workspace/include/k3 -I/workspace/third_party -I/workspace/src/core -I/workspace/src/io -I/workspace/src/cache -I/workspace/src/model -I/workspace/src/tokenizer -O3 -DNDEBUG -Wall -Wextra -Wpointer-arith -Wshadow -Wvla -Wno-unused-parameter -ffp-contract=off -mavx2 -mfma -fopenmp -std=gnu99 -o CMakeFiles/k3.dir/src/model/k3_bind.c.o -c /workspace/src/model/k3_bind.c",
+  "file": "/workspace/src/model/k3_bind.c"
+},
+{
+  "directory": "/workspace/build_cmake",
+  "command": "/usr/bin/cc  -I/workspace/include -I/workspace/include/k3 -I/workspace/third_party -I/workspace/src/core -I/workspace/src/io -I/workspace/src/cache -I/workspace/src/model -I/workspace/src/tokenizer -O3 -DNDEBUG -Wall -Wextra -Wpointer-arith -Wshadow -Wvla -Wno-unused-parameter -ffp-contract=off -mavx2 -mfma -fopenmp -std=gnu99 -o CMakeFiles/k3_cli.dir/src/cli/k3_run.c.o -c /workspace/src/cli/k3_run.c",
+  "file": "/workspace/src/cli/k3_run.c"
+},
+{
+  "directory": "/workspace/build_cmake",
+  "command": "/usr/bin/cc  -I/workspace/include -I/workspace/include/k3 -I/workspace/third_party -I/workspace/src/core -I/workspace/src/io -I/workspace/src/cache -I/workspace/src/model -I/workspace/src/tokenizer -O3 -DNDEBUG -Wall -Wextra -Wpointer-arith -Wshadow -Wvla -Wno-unused-parameter -ffp-contract=off -mavx2 -mfma -fopenmp -std=gnu99 -o CMakeFiles/test_ops.dir/tests/unit/test_ops.c.o -c /workspace/tests/unit/test_ops.c",
+  "file": "/workspace/tests/unit/test_ops.c"
+},
+{
+  "directory": "/workspace/build_cmake",
+  "command": "/usr/bin/cc  -I/workspace/include -I/workspace/include/k3 -I/workspace/third_party -I/workspace/src/core -I/workspace/src/io -I/workspace/src/cache -I/workspace/src/model -I/workspace/src/tokenizer -O3 -DNDEBUG -Wall -Wextra -Wpointer-arith -Wshadow -Wvla -Wno-unused-parameter -ffp-contract=off -mavx2 -mfma -fopenmp -std=gnu99 -o CMakeFiles/test_cache.dir/tests/unit/test_cache.c.o -c /workspace/tests/unit/test_cache.c",
+  "file": "/workspace/tests/unit/test_cache.c"
+},
+{
+  "directory": "/workspace/build_cmake",
+  "command": "/usr/bin/cc  -I/workspace/include -I/workspace/include/k3 -I/workspace/third_party -I/workspace/src/core -I/workspace/src/io -I/workspace/src/cache -I/workspace/src/model -I/workspace/src/tokenizer -O3 -DNDEBUG -Wall -Wextra -Wpointer-arith -Wshadow -Wvla -Wno-unused-parameter -ffp-contract=off -mavx2 -mfma -fopenmp -std=gnu99 -o CMakeFiles/test_st.dir/tests/unit/test_st.c.o -c /workspace/tests/unit/test_st.c",
+  "file": "/workspace/tests/unit/test_st.c"
+},
+{
+  "directory": "/workspace/build_cmake",
+  "command": "/usr/bin/cc  -I/workspace/include -I/workspace/include/k3 -I/workspace/third_party -I/workspace/src/core -I/workspace/src/io -I/workspace/src/cache -I/workspace/src/model -I/workspace/src/tokenizer -O3 -DNDEBUG -Wall -Wextra -Wpointer-arith -Wshadow -Wvla -Wno-unused-parameter -ffp-contract=off -mavx2 -mfma -fopenmp -std=gnu99 -o CMakeFiles/test_cfg.dir/tests/unit/test_cfg.c.o -c /workspace/tests/unit/test_cfg.c",
+  "file": "/workspace/tests/unit/test_cfg.c"
+},
+{
+  "directory": "/workspace/build_cmake",
+  "command": "/usr/bin/cc  -I/workspace/include -I/workspace/include/k3 -I/workspace/third_party -I/workspace/src/core -I/workspace/src/io -I/workspace/src/cache -I/workspace/src/model -I/workspace/src/tokenizer -O3 -DNDEBUG -Wall -Wextra -Wpointer-arith -Wshadow -Wvla -Wno-unused-parameter -ffp-contract=off -mavx2 -mfma -fopenmp -std=gnu99 -o CMakeFiles/test_tok.dir/tests/unit/test_tok.c.o -c /workspace/tests/unit/test_tok.c",
+  "file": "/workspace/tests/unit/test_tok.c"
+},
+{
+  "directory": "/workspace/build_cmake",
+  "command": "/usr/bin/cc  -I/workspace/include -I/workspace/include/k3 -I/workspace/third_party -I/workspace/src/core -I/workspace/src/io -I/workspace/src/cache -I/workspace/src/model -I/workspace/src/tokenizer -O3 -DNDEBUG -Wall -Wextra -Wpointer-arith -Wshadow -Wvla -Wno-unused-parameter -ffp-contract=off -mavx2 -mfma -fopenmp -std=gnu99 -o CMakeFiles/scale_test.dir/tests/unit/scale_test.c.o -c /workspace/tests/unit/scale_test.c",
+  "file": "/workspace/tests/unit/scale_test.c"
+},
+{
+  "directory": "/workspace/build_cmake",
+  "command": "/usr/bin/cc  -I/workspace/include -I/workspace/include/k3 -I/workspace/third_party -I/workspace/src/core -I/workspace/src/io -I/workspace/src/cache -I/workspace/src/model -I/workspace/src/tokenizer -O3 -DNDEBUG -Wall -Wextra -Wpointer-arith -Wshadow -Wvla -Wno-unused-parameter -ffp-contract=off -mavx2 -mfma -fopenmp -std=gnu99 -o CMakeFiles/k3_model.dir/tests/unit/k3_model.c.o -c /workspace/tests/unit/k3_model.c",
+  "file": "/workspace/tests/unit/k3_model.c"
+},
+{
+  "directory": "/workspace/build_cmake",
+  "command": "/usr/bin/cc  -I/workspace/include -I/workspace/include/k3 -I/workspace/third_party -I/workspace/src/core -I/workspace/src/io -I/workspace/src/cache -I/workspace/src/model -I/workspace/src/tokenizer -O3 -DNDEBUG -Wall -Wextra -Wpointer-arith -Wshadow -Wvla -Wno-unused-parameter -ffp-contract=off -mavx2 -mfma -fopenmp -std=gnu99 -o CMakeFiles/test_ghost.dir/tests/unit/test_ghost.c.o -c /workspace/tests/unit/test_ghost.c",
+  "file": "/workspace/tests/unit/test_ghost.c"
+},
+{
+  "directory": "/workspace/build_cmake",
+  "command": "/usr/bin/cc  -I/workspace/include -I/workspace/include/k3 -I/workspace/third_party -I/workspace/src/core -I/workspace/src/io -I/workspace/src/cache -I/workspace/src/model -I/workspace/src/tokenizer -O3 -DNDEBUG -Wall -Wextra -Wpointer-arith -Wshadow -Wvla -Wno-unused-parameter -ffp-contract=off -mavx2 -mfma -fopenmp -std=gnu99 -o CMakeFiles/bench_kernels.dir/benchmarks/bench_kernels.c.o -c /workspace/benchmarks/bench_kernels.c",
+  "file": "/workspace/benchmarks/bench_kernels.c"
+}
+]

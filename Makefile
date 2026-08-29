@@ -40,7 +40,7 @@ INCLUDES := -Iinclude -Iinclude/k3 -Ithird_party \
 
 # ----------------------------------------------------------------------------- files --
 ENGINE_SRC := src/core/k3_ops.c \
-              src/io/k3_st.c src/io/k3_load.c src/io/k3_trunk.c \
+              src/io/k3_st.c src/io/k3_load.c src/io/k3_trunk.c src/io/k3_ghost.c \
               src/cache/k3_cache.c \
               src/model/k3_bind.c
 ENGINE_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(ENGINE_SRC))
@@ -56,7 +56,7 @@ CLI_SRC    := src/cli/k3_run.c
 CLI_BIN    := $(BIN)/k3
 
 # Tests that need no checkpoint. These run in CI on every push.
-UNIT_TESTS := test_ops test_cache test_st test_cfg test_tok scale_test k3_model
+UNIT_TESTS := test_ops test_cache test_st test_cfg test_tok scale_test k3_model test_ghost
 # Tests that need real shards. Built and run by `make test-all` with SHARD_DIR set;
 # see the weights-test target below.
 WEIGHT_TESTS := test_expert test_real_layer
@@ -112,6 +112,9 @@ $(BIN)/scale_test: tests/unit/scale_test.c $(BUILD)/src/core/k3_ops.o $(HEADERS)
 	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c %.o,$^) -o $@ $(LDFLAGS)
 
 $(BIN)/k3_model: tests/unit/k3_model.c $(BUILD)/src/core/k3_ops.o $(HEADERS) | $(BIN)
+	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c %.o,$^) -o $@ $(LDFLAGS)
+
+$(BIN)/test_ghost: tests/unit/test_ghost.c $(BUILD)/src/io/k3_ghost.o $(HEADERS) | $(BIN)
 	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c %.o,$^) -o $@ $(LDFLAGS)
 
 $(BIN)/bench_kernels: benchmarks/bench_kernels.c $(BUILD)/src/core/k3_ops.o $(HEADERS) | $(BIN)
