@@ -1,0 +1,8 @@
+ghost 2 0.474629
+ops 1 0.244504
+cache 1 0.0641563
+config 1 0.00145151
+scale 1 46.1728
+oracle 1 1.35977
+safetensors 1 0.00256696
+---
